@@ -1,40 +1,40 @@
-# docs.bharatsteels.in: BSC Documents
+# docs.bharatsteels.in: BSC Document Register (internal)
 
-Company profile and document library for Bharat Steel (Chennai) Pvt. Ltd.
-Stack: Node/Express on Vercel, Neon Postgres, and a **private** Vercel Blob store for files. Build stamp: `D01` (in `src/app.js`, plus `?v=` in `public/index.html`).
+An internal document register for Bharat Steel (Chennai) Pvt. Ltd., covering insurance, vehicle papers, licences, certificates and agreements.
+Each upload is **read automatically by AI**, which fills in the document type, vehicle/asset, reference number, issuer and **expiry date**. The **Deadlines** page then shows what has expired, what is due soon and what is coming up, e.g. *"Vehicle Insurance for TN 18 AB 1234 expires in 4 days"*.
+
+Stack: Node/Express on Vercel, Neon Postgres, a private Vercel Blob store, and the Claude API (`claude-haiku-5-5`) for reading documents. Build stamp: `D02`.
 
 ## Who sees what
+| Role | "All staff" docs + their deadlines | "Management only" docs + their deadlines | Upload / edit / delete | Users |
+|---|---|---|---|---|
+| Staff | ✓ | – | – | – |
+| Management | ✓ | ✓ | – | – |
+| Admin | ✓ | ✓ | ✓ | ✓ |
 
-| Role | Company profile | "All staff" docs | "Management only" docs | Upload / edit / delete | Users |
-|---|---|---|---|---|---|
-| Staff | ✓ | ✓ | – | – | – |
-| Management | ✓ | ✓ | ✓ | – | – |
-| Admin | ✓ (can edit) | ✓ | ✓ | ✓ | ✓ |
+Everyone has to sign in. Files sit in a private Blob store and are only reachable through a 10-minute signed link issued after a login and role check. Every open and download is logged.
 
-Everyone has to sign in. Files sit in a **private** Blob store. The app checks the user's role and then redirects to a signed link that is valid for 10 minutes, so a copied link expires quickly. Staff get a 404 for management documents, so they can't tell that those documents exist. Every open and download is logged; admins can see this under **Activity** on each document.
+## Environment variables (Vercel → Settings → Environment Variables)
+| Key | Value |
+|---|---|
+| `DATABASE_URL` | Neon connection string |
+| `JWT_SECRET` | Long random text |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME` | First admin, created on first boot |
+| `ANTHROPIC_API_KEY` | From console.anthropic.com → API Keys. Without it, uploads still work but details must be typed in by hand. |
+| `BLOB_READ_WRITE_TOKEN` | Added automatically when you connect the private Blob store |
+| `ANTHROPIC_MODEL` (optional) | Defaults to `claude-haiku-5-5` |
+| `MAX_UPLOAD_MB` (optional) | Default 100 |
 
-## First deploy
-
-1. **GitHub**: create the repo `BSC23609/bsc-docs` and push this folder to it.
-2. **Neon**: create a database `bscdocs` (ap-southeast-1) and copy its connection string.
-3. **Vercel → Add New Project**: import `bsc-docs`, Framework preset **Other**, and leave the build settings at their defaults.
-4. **Vercel → Storage → Create → Blob**: set **Access: Private** (this matters) and connect it to the project. Vercel adds `BLOB_READ_WRITE_TOKEN` automatically.
-5. **Vercel → Settings → Environment Variables**:
-   - `DATABASE_URL`: the Neon connection string
-   - `JWT_SECRET`: a long random string
-   - `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`: the first admin, created on first boot only
-   - `MAX_UPLOAD_MB` (optional, default 100)
-6. Redeploy. Open `/api/health`: it should return `{"ok":true,"build":"D01"}`. The tables and the default company profile are created automatically.
-7. **Domain**: Vercel → Settings → Domains → add `docs.bharatsteels.in`, then at the DNS provider add `CNAME docs → cname.vercel-dns.com`.
-8. Sign in as the admin, change your password (top-right menu), add users under **Admin**, and upload the company profile PDF under the **Company Profile** category. The newest one appears as the "View company profile PDF" button.
+After adding or changing any of these, redeploy (Deployments → ⋯ → Redeploy). `/api/health` should return `{"ok":true,"build":"D02"}`.
 
 ## Using it
-- **Upload**: Documents → + Upload document. Accepts PDF, JPG and PNG up to 100 MB. Files go straight from the browser to Blob, so Vercel's 4.5 MB limit doesn't apply.
-- **Management only**: choose it under "Who can see it" when uploading or editing.
-- **Key document**: tick this to pin the document on the Company Profile page.
-- **Valid till**: for certificates. The card shows "Expires in N days" within 30 days of the date, and "Expired" after it.
-- **Replace a file**: Edit → drop the new file. The old file is deleted from storage.
-- **Edit the profile text**: Company Profile → Edit profile (admins only).
+- **Upload**: + Upload document → choose the file. It uploads, then AI reads it (10–30 s) and fills in the form. Check the details, then click **Save document**.
+- **Remind me**: how many days before expiry the document moves into "Due soon" (7 to 90 days, default 30).
+- **Other dates**: extra deadlines found in the same file (e.g. a PUC date on an insurance copy) are tracked too.
+- **Renewal**: on the Deadlines page, click **Upload renewal** and choose the new copy. It replaces the old file and the new expiry date is read automatically.
+- **Archive**: Edit → tick Archived to keep an old copy without alerts.
+- **Re-read with AI**: in Edit, if the details look wrong.
+- Scanned PDFs and phone photos (JPG/PNG) can be read. Files over 25 MB are saved but not read automatically.
 
 ## Local run
 ```
@@ -42,4 +42,3 @@ npm install
 cp .env.example .env   # fill in values
 node server.js         # http://localhost:3000
 ```
-`public/js/blob-client.js` is a bundled copy of `@vercel/blob/client`. To rebuild it after upgrading the package, run `npm run build:blob`.

@@ -2,7 +2,6 @@
 const { Pool, types } = require('pg');
 types.setTypeParser(1082, (v) => v); // DATE columns stay 'YYYY-MM-DD' (no timezone shift)
 const bcrypt = require('bcryptjs');
-const { DEFAULT_PROFILE } = require('./profile-default');
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) console.warn('[db] DATABASE_URL is not set');
@@ -45,11 +44,19 @@ CREATE TABLE IF NOT EXISTS documents (
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS documents_category_idx ON documents(category);
-CREATE TABLE IF NOT EXISTS settings (
-  key   TEXT PRIMARY KEY,
-  value JSONB NOT NULL,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS doc_type        TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS subject         TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS reference_no    TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS issuer          TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS issue_date      DATE;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS deadline_label  TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS other_deadlines JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS summary         TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS remind_days     INTEGER NOT NULL DEFAULT 30;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS archived        BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS ai_status       TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS ai_error        TEXT;
+CREATE INDEX IF NOT EXISTS documents_expiry_idx ON documents(expiry_date);
 CREATE TABLE IF NOT EXISTS access_log (
   id          SERIAL PRIMARY KEY,
   user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -65,10 +72,6 @@ function ensureDb() {
   if (!ready) {
     ready = (async () => {
       await q(SCHEMA);
-      await q(
-        `INSERT INTO settings(key, value) VALUES ('profile', $1) ON CONFLICT (key) DO NOTHING`,
-        [JSON.stringify(DEFAULT_PROFILE)]
-      );
       const { rows } = await q('SELECT COUNT(*)::int AS n FROM users');
       if (rows[0].n === 0) {
         const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();

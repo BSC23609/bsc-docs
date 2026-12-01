@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BSC Documents · Bharat Steel (Chennai) Pvt. Ltd.</title>
+<title>BSC Document Register · Internal</title>
 <meta name="robots" content="noindex, nofollow">
 <link rel="icon" href="/img/bsc-logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/css/app.css?v=D01">
+<link rel="stylesheet" href="/css/app.css?v=D02">
 </head>
 <body>
 
@@ -17,15 +17,15 @@
 <section id="login" class="login hidden">
   <div class="login-art" aria-hidden="true">
     <div class="login-art-inner">
-      <div class="eyebrow light">Since 1989 · Chennai</div>
-      <h2>Company profile &amp; documents, in one place.</h2>
-      <p>Brochures, certificates, statutory papers and presentations for Bharat Steel (Chennai) Pvt. Ltd.</p>
+      <div class="eyebrow light">Internal use only</div>
+      <h2>Every document, every deadline, in one place.</h2>
+      <p>Insurance, vehicle papers, licences, certificates and agreements. Each upload is read automatically and its expiry date is tracked.</p>
     </div>
   </div>
   <div class="login-panel">
     <form id="loginForm" class="login-card" autocomplete="on">
       <img src="/img/bsc-logo.png" alt="Bharat Steel (Chennai) Pvt. Ltd." class="login-logo">
-      <h1>Sign in to BSC Documents</h1>
+      <h1>Sign in to BSC Document Register</h1>
       <label>Email<input type="email" name="email" required autocomplete="username" placeholder="name@bharatsteels.in"></label>
       <label>Password<input type="password" name="password" required autocomplete="current-password"></label>
       <div class="form-error" id="loginError"></div>
@@ -38,9 +38,9 @@
 <!-- ============ APP ============ -->
 <div id="app" class="hidden">
   <header class="topbar">
-    <a href="#/profile" class="brand"><img src="/img/bsc-logo.png" alt="Bharat Steel (Chennai) Pvt. Ltd."></a>
+    <a href="#/deadlines" class="brand"><img src="/img/bsc-logo.png" alt="Bharat Steel (Chennai) Pvt. Ltd."></a>
     <nav class="tabs" id="tabs">
-      <a href="#/profile" data-tab="profile">Company Profile</a>
+      <a href="#/deadlines" data-tab="deadlines">Deadlines <span class="count hidden" id="alertCount"></span></a>
       <a href="#/docs" data-tab="docs">Documents</a>
       <a href="#/admin" data-tab="admin" class="admin-only">Admin</a>
     </nav>
@@ -55,8 +55,8 @@
   </header>
 
   <main>
-    <!-- PROFILE -->
-    <section id="view-profile" class="view hidden"></section>
+    <!-- DEADLINES -->
+    <section id="view-deadlines" class="view hidden"></section>
 
     <!-- DOCUMENTS -->
     <section id="view-docs" class="view hidden">
@@ -69,6 +69,14 @@
       </div>
       <div class="toolbar">
         <input type="search" id="docSearch" placeholder="Search title, description or file name…">
+        <select id="docStatusFilter">
+          <option value="">All statuses</option>
+          <option value="expired">Expired</option>
+          <option value="due">Due soon</option>
+          <option value="ok">Valid</option>
+          <option value="none">No expiry</option>
+          <option value="archived">Archived</option>
+        </select>
         <select id="docVisFilter" class="mgmt-only">
           <option value="">All visibility</option>
           <option value="all">All staff</option>
@@ -91,12 +99,12 @@
       <div class="legend">
         <span><b>Staff</b> see documents marked <i>All staff</i>.</span>
         <span><b>Management</b> also see <i>Management only</i> documents.</span>
-        <span><b>Admin</b> sees everything, uploads files, edits the profile and manages users.</span>
+        <span><b>Admin</b> sees everything, uploads and edits documents, and manages users.</span>
       </div>
       <div class="table-wrap"><table class="table" id="userTable"></table></div>
     </section>
   </main>
-  <footer class="foot">Bharat Steel (Chennai) Pvt. Ltd. · Internal document portal · <span id="build"></span></footer>
+  <footer class="foot">Bharat Steel (Chennai) Pvt. Ltd. · Internal document register · Not for external use · <span id="build"></span></footer>
 </div>
 
 <!-- ============ MODAL ============ -->
@@ -108,6 +116,6 @@
 </div>
 <div class="toast hidden" id="toast"></div>
 
-<script type="module" src="/js/app.js?v=D01"></script>
+<script type="module" src="/js/app.js?v=D02"></script>
 </body>
 </html>

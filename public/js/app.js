@@ -1,11 +1,11 @@
-// BSC Documents portal — front end (no framework)
+// BSC Document Register — front end (no framework)
 import { upload } from './blob-client.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const state = { user: null, categories: [], docs: [], profile: null, cat: '', search: '', vis: '' };
+const state = { user: null, categories: [], docs: [], aiEnabled: false, cat: '', search: '', vis: '', status: '' };
 const isAdmin = () => state.user?.role === 'admin';
 const isMgmt = () => ['admin', 'management'].includes(state.user?.role);
 const ROLE_LABEL = { admin: 'Admin', management: 'Management', staff: 'Staff' };
@@ -28,13 +28,72 @@ async function api(path, opts = {}) {
 function toast(msg, err = false) {
   const t = $('#toast');
   t.textContent = msg; t.className = 'toast' + (err ? ' err' : '');
-  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), 3200);
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), 3500);
 }
 
 const fmtSize = (b) => !b ? '' : b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`;
-const fmtDate = (d) => d ? new Date(d.length === 10 ? d + 'T00:00:00' : d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+const fmtDate = (d) => d ? new Date(String(d).length === 10 ? d + 'T00:00:00' : d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
 const isoDate = (d) => d ? String(d).slice(0, 10) : '';
 const initials = (n) => (n || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+const fileUrl = (d, dl) => `/api/docs/${d.id}/file${dl ? '?dl=1' : ''}`;
+
+// ---------------- deadline logic ----------------
+const today = () => new Date(new Date().toDateString());
+const daysUntil = (iso) => Math.round((new Date(iso + 'T00:00:00') - today()) / 86400000);
+
+// Every dated obligation (main expiry + extra deadlines found in the document), non-archived docs only
+function deadlineItems(docs = state.docs) {
+  const out = [];
+  docs.filter((d) => !d.archived).forEach((d) => {
+    const remind = d.remind_days || 30;
+    const push = (label, date, main) => {
+      if (!date) return;
+      const days = daysUntil(isoDate(date));
+      out.push({ doc: d, label, date: isoDate(date), days, main, status: days < 0 ? 'expired' : days <= remind ? 'due' : 'ok' });
+    };
+    push(d.deadline_label || 'Expiry', d.expiry_date, true);
+    (d.other_deadlines || []).forEach((o) => push(o.label, o.date, false));
+  });
+  return out.sort((a, b) => a.days - b.days);
+}
+
+function docStatus(d) {
+  if (d.archived) return 'archived';
+  const items = deadlineItems([d]);
+  if (!items.length) return 'none';
+  if (items.some((i) => i.status === 'expired')) return 'expired';
+  if (items.some((i) => i.status === 'due')) return 'due';
+  return 'ok';
+}
+
+const docName = (d) => d.doc_type || d.title;
+function whenText(days) {
+  if (days < -1) return `expired ${-days} days ago`;
+  if (days === -1) return 'expired yesterday';
+  if (days === 0) return 'expires today';
+  if (days === 1) return 'expires tomorrow';
+  return `expires in ${days} days`;
+}
+// e.g. "Vehicle Insurance for TN 18 AB 1234 expires in 5 days"
+function alertHeadline(i) {
+  const d = i.doc;
+  const what = i.main ? docName(d) : `${i.label} (${docName(d)})`;
+  return `${what}${d.subject ? ' for ' + d.subject : ''} ${whenText(i.days)}`;
+}
+
+function deadlineBadge(d) {
+  const items = deadlineItems([d]);
+  if (d.archived) return '<span class="badge arch">Archived</span>';
+  if (!items.length) return d.expiry_date ? '' : '<span class="badge none">No expiry date</span>';
+  const i = items[0];
+  const cls = i.status === 'expired' ? 'exp' : i.status === 'due' ? 'soon' : 'valid';
+  const lbl = i.label && i.label !== 'Expiry' ? ` (${i.label})` : '';
+  const n = Math.abs(i.days);
+  const txt = i.status === 'ok' ? `${i.label}: ${fmtDate(i.date)}`
+    : i.days < 0 ? `Expired ${n} day${n === 1 ? '' : 's'} ago${lbl}`
+    : i.days === 0 ? `Expires today${lbl}` : `Due in ${n} day${n === 1 ? '' : 's'}${lbl}`;
+  return `<span class="badge ${cls}">${esc(txt)}</span>`;
+}
 
 // ---------------- auth ----------------
 function showLogin() {
@@ -59,7 +118,7 @@ $('#loginForm').addEventListener('submit', async (e) => {
 async function boot() {
   let me;
   try { me = await api('/api/me'); } catch { return showLogin(); }
-  state.user = me.user; state.categories = me.categories;
+  Object.assign(state, { user: me.user, categories: me.categories, aiEnabled: me.aiEnabled });
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
   $('#build').textContent = 'Build ' + me.build;
@@ -70,7 +129,7 @@ async function boot() {
   $('#ddRole').className = 'role-pill ' + me.user.role;
   $$('.admin-only').forEach((el) => el.classList.toggle('hidden', !isAdmin()));
   $$('.mgmt-only').forEach((el) => el.classList.toggle('hidden', !isMgmt()));
-  await Promise.all([loadDocs(), loadProfile()]);
+  await loadDocs();
   route();
 }
 
@@ -85,73 +144,75 @@ $('#userDrop').addEventListener('click', async (e) => {
 // ---------------- routing ----------------
 function route() {
   if (!state.user) return;
-  let tab = (location.hash.replace(/^#\//, '') || 'profile').split('/')[0];
-  if (!['profile', 'docs', 'admin'].includes(tab) || (tab === 'admin' && !isAdmin())) tab = 'profile';
+  let tab = (location.hash.replace(/^#\//, '') || 'deadlines').split('/')[0];
+  if (!['deadlines', 'docs', 'admin'].includes(tab) || (tab === 'admin' && !isAdmin())) tab = 'deadlines';
   $$('.view').forEach((v) => v.classList.add('hidden'));
   $('#view-' + tab).classList.remove('hidden');
   $$('#tabs a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
-  if (tab === 'profile') renderProfile();
+  if (tab === 'deadlines') renderDeadlines();
   if (tab === 'docs') renderDocs();
   if (tab === 'admin') loadUsers();
-  window.scrollTo(0, 0);
 }
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => { route(); window.scrollTo(0, 0); });
 
-// ---------------- data ----------------
-async function loadDocs() { state.docs = (await api('/api/docs')).docs; }
-async function loadProfile() { state.profile = (await api('/api/profile')).profile; }
-
-const fileUrl = (d, dl) => `/api/docs/${d.id}/file${dl ? '?dl=1' : ''}`;
-
-function expiryBadge(d) {
-  if (!d.expiry_date) return '';
-  const days = Math.round((new Date(isoDate(d.expiry_date) + 'T00:00:00') - new Date(new Date().toDateString())) / 86400000);
-  if (days < 0) return `<span class="badge exp">Expired ${fmtDate(d.expiry_date)}</span>`;
-  if (days <= 30) return `<span class="badge soon">Expires in ${days} day${days === 1 ? '' : 's'}</span>`;
-  return `<span class="badge valid">Valid till ${fmtDate(d.expiry_date)}</span>`;
+async function loadDocs() {
+  state.docs = (await api('/api/docs')).docs;
+  const n = deadlineItems().filter((i) => i.status !== 'ok').length;
+  $('#alertCount').textContent = n;
+  $('#alertCount').classList.toggle('hidden', !n);
 }
+const refresh = async () => { await loadDocs(); route(); };
 
-// ---------------- profile view ----------------
-function renderProfile() {
-  const p = state.profile || {};
-  const profilePdf = state.docs.filter((d) => d.category === 'Company Profile').sort((a, b) => b.featured - a.featured)[0];
-  const keyDocs = state.docs.filter((d) => d.featured).slice(0, 8);
-  const sectionHtml = (s) => {
-    const items = (s.items || []).filter(Boolean);
-    const short = items.length && items.every((i) => i.length <= 24);
-    return `<div class="card"><h3>${esc(s.title)}</h3>${short
-      ? `<div class="tags">${items.map((i) => `<span>${esc(i)}</span>`).join('')}</div>`
-      : `<ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`}</div>`;
-  };
-  $('#view-profile').innerHTML = `
-    <div class="hero">
-      <div class="eyebrow light">Company profile</div>
-      <h1>${esc(p.name)}</h1>
-      <div class="tag">${esc(p.tagline)}</div>
-      <div class="hero-actions">
-        ${profilePdf ? `<a class="btn light" href="${fileUrl(profilePdf)}" target="_blank" rel="noopener">View company profile PDF</a>
-                        <a class="btn" href="${fileUrl(profilePdf, true)}">Download PDF</a>` : ''}
-        <a class="btn" href="#/docs">Browse all documents (${state.docs.length})</a>
-        ${isAdmin() ? `<button class="btn" type="button" id="editProfileBtn">Edit profile</button>` : ''}
-      </div>
+// ---------------- deadlines view ----------------
+function alertRow(i) {
+  const d = i.doc;
+  const bits = [
+    `${esc(i.label)}: <b>${fmtDate(i.date)}</b>`,
+    d.reference_no ? `Ref ${esc(d.reference_no)}` : '',
+    d.issuer ? esc(d.issuer) : '',
+    d.visibility === 'management' ? '<span class="badge mgmt">Management only</span>' : '',
+  ].filter(Boolean).join(' · ');
+  return `<div class="alert ${i.status}">
+    <div class="alert-days"><b>${i.days < 0 ? -i.days : i.days}</b><span>${i.days < 0 ? 'days over' : i.days === 1 ? 'day left' : 'days left'}</span></div>
+    <div class="alert-main"><div class="alert-h">${esc(alertHeadline(i))}</div><div class="alert-s">${bits}</div></div>
+    <div class="alert-actions">
+      <a class="btn sm" href="${fileUrl(d)}" target="_blank" rel="noopener">Open</a>
+      ${isAdmin() && i.main ? `<button class="btn sm primary" data-renew="${d.id}">Upload renewal</button>` : ''}
+      ${isAdmin() ? `<button class="btn sm" data-edit="${d.id}">Edit</button>` : ''}
     </div>
-    <div class="facts">${(p.facts || []).map((f) => `<div class="fact"><div class="l">${esc(f.label)}</div><div class="v">${esc(f.value)}</div></div>`).join('')}</div>
-    <div class="prof-grid">
-      <div>
-        <div class="card"><h3>About us</h3>${(p.intro || []).map((t) => `<p>${esc(t)}</p>`).join('')}
-          ${p.website ? `<p><a href="${esc(p.website)}" target="_blank" rel="noopener">${esc(p.website.replace(/^https?:\/\//, ''))}</a></p>` : ''}</div>
-        ${(p.sections || []).map(sectionHtml).join('')}
-      </div>
-      <div>
-        ${keyDocs.length ? `<div class="card key-docs"><h3>Key documents</h3>${keyDocs.map((d) => `
-          <a href="${fileUrl(d)}" target="_blank" rel="noopener"><span class="ficon ${d.content_type?.startsWith('image') ? 'img' : ''}" style="flex-basis:30px;height:36px;font-size:9px">${d.content_type?.startsWith('image') ? 'IMG' : 'PDF'}</span>${esc(d.title)}</a>`).join('')}</div>` : ''}
-        ${(p.milestones || []).length ? `<div class="card"><h3>Milestones</h3><ul class="timeline">${p.milestones.map((m) => `<li><span class="y">${esc(m.year)}</span><span class="t">${esc(m.text)}</span></li>`).join('')}</ul></div>` : ''}
-        ${(p.offices || []).length ? `<div class="card"><h3>Offices</h3>${p.offices.map((o) => `
-          <div class="office"><strong>${esc(o.name)}</strong><div>${esc(o.address)}</div>
-          <div>${o.phone ? `Ph: ${esc(o.phone)}` : ''}${o.phone && o.email ? ' · ' : ''}${o.email ? `<a href="mailto:${esc(o.email)}">${esc(o.email)}</a>` : ''}</div></div>`).join('')}</div>` : ''}
-      </div>
-    </div>`;
-  $('#editProfileBtn')?.addEventListener('click', profileModal);
+  </div>`;
+}
+
+function renderDeadlines() {
+  const items = deadlineItems();
+  const expired = items.filter((i) => i.status === 'expired');
+  const due = items.filter((i) => i.status === 'due');
+  const week = due.filter((i) => i.days <= 7);
+  const upcoming = items.filter((i) => i.status === 'ok' && i.days <= 90);
+  const active = state.docs.filter((d) => !d.archived);
+  const noDate = active.filter((d) => !d.expiry_date && !(d.other_deadlines || []).length);
+  const okDocs = active.filter((d) => docStatus(d) === 'ok');
+
+  const card = (cls, n, label, href) => `<a class="stat ${cls}" href="${href}"><b>${n}</b><span>${label}</span></a>`;
+  $('#view-deadlines').innerHTML = `
+    <div class="page-head">
+      <div><div class="eyebrow">Deadline tracker</div><h1>Deadlines</h1></div>
+      ${isAdmin() ? '<button class="btn primary" type="button" data-add>+ Upload document</button>' : ''}
+    </div>
+    <div class="stats">
+      ${card('red', expired.length, 'Expired', '#/docs')}
+      ${card('amber', week.length, 'Due in 7 days', '#/docs')}
+      ${card('amber2', due.length, 'Due soon (reminder window)', '#/docs')}
+      ${card('green', okDocs.length, 'Valid documents', '#/docs')}
+      ${card('grey', noDate.length, 'No expiry date', '#/docs')}
+    </div>
+    ${!state.docs.length ? `<div class="empty"><h3>No documents yet</h3>${isAdmin() ? 'Upload insurance copies, vehicle papers, licences and certificates. Each file is read automatically and its expiry date is tracked here.' : 'Documents will appear once the administrator uploads them.'}</div>` : ''}
+    ${state.docs.length && !expired.length && !due.length ? '<div class="allclear">All clear: nothing has expired and nothing is due within its reminder window.</div>' : ''}
+    ${expired.length ? `<h2 class="sec-h red">Expired, action needed (${expired.length})</h2>${expired.map(alertRow).join('')}` : ''}
+    ${due.length ? `<h2 class="sec-h amber">Due soon (${due.length})</h2>${due.map(alertRow).join('')}` : ''}
+    ${upcoming.length ? `<h2 class="sec-h">Coming up in the next 90 days (${upcoming.length})</h2>${upcoming.map(alertRow).join('')}` : ''}
+    ${noDate.length && isAdmin() ? `<p class="muted small" style="margin-top:22px">${noDate.length} document(s) have no expiry date. If one should have a deadline, open <a href="#/docs">Documents</a> and edit it.</p>` : ''}`;
+  bindDocActions($('#view-deadlines'));
 }
 
 // ---------------- documents view ----------------
@@ -160,25 +221,37 @@ function filteredDocs() {
   return state.docs.filter((d) =>
     (!state.cat || d.category === state.cat) &&
     (!state.vis || d.visibility === state.vis) &&
-    (!s || [d.title, d.description, d.file_name, d.category].join(' ').toLowerCase().includes(s)));
+    (!state.status ? !d.archived : docStatus(d) === state.status) &&
+    (!s || [d.title, d.description, d.file_name, d.category, d.doc_type, d.subject, d.reference_no, d.issuer, d.summary].join(' ').toLowerCase().includes(s)));
 }
 
 function docCard(d) {
   const img = d.content_type?.startsWith('image');
-  return `<div class="doc">
+  const extra = (d.other_deadlines || []).map((o) => `${esc(o.label)}: ${fmtDate(o.date)}`).join(' · ');
+  return `<div class="doc ${d.archived ? 'archived' : ''}">
     <div class="ficon ${img ? 'img' : ''}">${img ? 'IMG' : 'PDF'}</div>
     <div class="doc-main">
       <h4>${esc(d.title)}</h4>
-      ${d.description ? `<p class="desc">${esc(d.description)}</p>` : ''}
       <div class="badges">
+        ${deadlineBadge(d)}
         ${d.visibility === 'management' ? '<span class="badge mgmt">Management only</span>' : ''}
-        ${d.featured ? '<span class="badge feat">Key document</span>' : ''}
-        ${expiryBadge(d)}
       </div>
+      <div class="kv">
+        ${d.doc_type ? `<span><i>Type</i>${esc(d.doc_type)}</span>` : ''}
+        ${d.subject ? `<span><i>For</i>${esc(d.subject)}</span>` : ''}
+        ${d.reference_no ? `<span><i>Ref no.</i>${esc(d.reference_no)}</span>` : ''}
+        ${d.issuer ? `<span><i>Issued by</i>${esc(d.issuer)}</span>` : ''}
+        ${d.issue_date ? `<span><i>Issued</i>${fmtDate(d.issue_date)}</span>` : ''}
+        ${d.expiry_date ? `<span><i>${esc(d.deadline_label || 'Expiry')}</i>${fmtDate(d.expiry_date)}</span>` : ''}
+      </div>
+      ${extra ? `<div class="meta">Other dates: ${extra}</div>` : ''}
+      ${d.summary ? `<p class="desc">${esc(d.summary)}</p>` : ''}
+      ${d.description ? `<p class="desc note">${esc(d.description)}</p>` : ''}
       <div class="meta">
-        ${d.doc_date ? `<span>Dated ${fmtDate(d.doc_date)}</span>` : ''}
         <span>${fmtSize(d.size_bytes)}</span>
         <span>Added ${fmtDate(d.created_at)}${d.uploaded_by_name ? ' by ' + esc(d.uploaded_by_name) : ''}</span>
+        ${d.ai_status === 'done' ? '<span class="ai-tag">✦ Read by AI</span>' : ''}
+        ${d.ai_status === 'failed' && isAdmin() ? `<span class="ai-tag fail" title="${esc(d.ai_error)}">AI could not read this file</span>` : ''}
       </div>
       <div class="doc-actions">
         <a class="btn sm primary" href="${fileUrl(d)}" target="_blank" rel="noopener">Open</a>
@@ -193,38 +266,50 @@ function docCard(d) {
 
 function renderDocs() {
   const counts = {};
-  state.docs.forEach((d) => { counts[d.category] = (counts[d.category] || 0) + 1; });
+  const pool = state.docs.filter((d) => state.status === 'archived' || !d.archived);
+  pool.forEach((d) => { counts[d.category] = (counts[d.category] || 0) + 1; });
   const cats = state.categories.filter((c) => counts[c]);
-  $('#catChips').innerHTML = `<button class="chip ${!state.cat ? 'active' : ''}" data-cat="">All<span class="n">${state.docs.length}</span></button>` +
+  if (state.cat && !counts[state.cat]) state.cat = '';
+  $('#catChips').innerHTML = `<button class="chip ${!state.cat ? 'active' : ''}" data-cat="">All<span class="n">${pool.length}</span></button>` +
     cats.map((c) => `<button class="chip ${state.cat === c ? 'active' : ''}" data-cat="${esc(c)}">${esc(c)}<span class="n">${counts[c]}</span></button>`).join('');
 
   const list = filteredDocs();
   const el = $('#docList');
   if (!state.docs.length) {
-    el.innerHTML = `<div class="empty"><h3>No documents yet</h3>${isAdmin() ? 'Use <b>+ Upload document</b> to add the company profile PDF, certificates and brochures.' : 'Documents will appear here once the administrator uploads them.'}</div>`;
+    el.innerHTML = `<div class="empty"><h3>No documents yet</h3>${isAdmin() ? 'Use <b>+ Upload document</b>. The file is read automatically and its expiry date is filled in for you.' : 'Documents will appear here once the administrator uploads them.'}</div>`;
     return;
   }
-  if (!list.length) { el.innerHTML = '<div class="empty"><h3>No matches</h3>Try a different search or category.</div>'; return; }
-  if (state.cat || state.search) { el.innerHTML = `<div class="doc-grid">${list.map(docCard).join('')}</div>`; return; }
-  el.innerHTML = state.categories.filter((c) => list.some((d) => d.category === c)).map((c) =>
-    `<div class="cat-title">${esc(c)}</div><div class="doc-grid">${list.filter((d) => d.category === c).map(docCard).join('')}</div>`).join('');
+  if (!list.length) { el.innerHTML = '<div class="empty"><h3>No matches</h3>Try a different search, status or category.</div>'; return; }
+  if (state.cat || state.search) { el.innerHTML = `<div class="doc-grid">${list.map(docCard).join('')}</div>`; }
+  else {
+    el.innerHTML = state.categories.filter((c) => list.some((d) => d.category === c)).map((c) =>
+      `<div class="cat-title">${esc(c)}</div><div class="doc-grid">${list.filter((d) => d.category === c).map(docCard).join('')}</div>`).join('');
+  }
 }
 
 $('#catChips').addEventListener('click', (e) => { const b = e.target.closest('[data-cat]'); if (!b) return; state.cat = b.dataset.cat; renderDocs(); });
 $('#docSearch').addEventListener('input', (e) => { state.search = e.target.value.trim(); renderDocs(); });
 $('#docVisFilter').addEventListener('change', (e) => { state.vis = e.target.value; renderDocs(); });
+$('#docStatusFilter').addEventListener('change', (e) => { state.status = e.target.value; renderDocs(); });
 $('#addDocBtn').addEventListener('click', () => docModal());
-$('#docList').addEventListener('click', async (e) => {
-  const t = e.target;
-  if (t.dataset.edit) docModal(state.docs.find((d) => d.id === Number(t.dataset.edit)));
-  if (t.dataset.activity) activityModal(state.docs.find((d) => d.id === Number(t.dataset.activity)));
-  if (t.dataset.del) {
-    const d = state.docs.find((x) => x.id === Number(t.dataset.del));
-    if (!confirm(`Delete "${d.title}"? The file will be removed permanently.`)) return;
-    try { await api(`/api/docs/${d.id}`, { method: 'DELETE' }); await loadDocs(); renderDocs(); toast('Document deleted'); }
-    catch (err) { toast(err.message, true); }
-  }
-});
+
+function bindDocActions(root) {
+  root.addEventListener('click', async (e) => {
+    const t = e.target.closest('button'); if (!t) return;
+    const find = (id) => state.docs.find((d) => d.id === Number(id));
+    if (t.dataset.add !== undefined) docModal();
+    if (t.dataset.edit) docModal(find(t.dataset.edit));
+    if (t.dataset.renew) docModal(find(t.dataset.renew), { renew: true });
+    if (t.dataset.activity) activityModal(find(t.dataset.activity));
+    if (t.dataset.del) {
+      const d = find(t.dataset.del);
+      if (!confirm(`Delete "${d.title}"? The file will be removed permanently.\n\nTip: to keep an old copy for records, use Edit → Archive instead.`)) return;
+      try { await api(`/api/docs/${d.id}`, { method: 'DELETE' }); await refresh(); toast('Document deleted'); }
+      catch (err) { toast(err.message, true); }
+    }
+  });
+}
+bindDocActions($('#docList'));
 
 // ---------------- modal helpers ----------------
 function openModal(title, html, wide = false) {
@@ -239,79 +324,147 @@ $('#modalClose').addEventListener('click', closeModal);
 $('#modalBack').addEventListener('mousedown', (e) => { if (e.target.id === 'modalBack') closeModal(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
-// ---------------- upload / edit document ----------------
+// ---------------- upload / edit with AI reading ----------------
 const ACCEPT = 'application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png';
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'file';
 const safeName = (n) => { const m = n.match(/^(.*?)(\.[a-z0-9]+)?$/i); return slug(m[1]) + (m[2] || '').toLowerCase(); };
 const titleFromFile = (n) => n.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+const REMIND = [7, 15, 30, 45, 60, 90];
 
-function docModal(doc) {
+function docModal(doc, opts = {}) {
   const editing = !!doc;
-  const body = openModal(editing ? 'Edit document' : 'Upload document', `
+  const r = doc?.remind_days || 30;
+  const body = openModal(opts.renew ? 'Upload renewal' : editing ? 'Edit document' : 'Upload document', `
     <form id="docForm">
+      ${opts.renew ? `<p class="info">Upload the renewed copy of <b>${esc(doc.title)}</b>. It replaces the old file, and the new expiry date is read automatically.</p>` : ''}
       <div class="drop" id="drop">
         <input type="file" id="fileInput" accept="${ACCEPT}" hidden>
-        <div id="dropText">${editing ? `Current file: <b>${esc(doc.file_name)}</b><br><strong>Click or drop</strong> to replace it (optional)` : '<strong>Click to choose</strong> or drop a PDF / JPG / PNG here'}</div>
+        <div id="dropText">${editing ? `Current file: <b>${esc(doc.file_name)}</b><br><strong>Click or drop</strong> to ${opts.renew ? 'choose the renewed copy' : 'replace it (optional)'}` : '<strong>Click to choose</strong> or drop a PDF / JPG / PNG here'}</div>
       </div>
       <div class="progress hidden" id="prog"><div></div></div>
+      <div class="ai-status hidden" id="aiStatus"></div>
+
       <label>Title<input name="title" required maxlength="200" value="${esc(doc?.title)}"></label>
       <div class="grid2">
         <label>Category<select name="category" required>${state.categories.map((c) => `<option ${doc?.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
         <label>Who can see it<select name="visibility">
           <option value="all" ${doc?.visibility !== 'management' ? 'selected' : ''}>All staff</option>
           <option value="management" ${doc?.visibility === 'management' ? 'selected' : ''}>Management only</option></select></label>
-        <label>Document date <span class="muted">(optional)</span><input type="date" name="doc_date" value="${isoDate(doc?.doc_date)}"></label>
-        <label>Valid till / expiry <span class="muted">(certificates)</span><input type="date" name="expiry_date" value="${isoDate(doc?.expiry_date)}"></label>
+        <label>Document type<input name="doc_type" maxlength="80" placeholder="e.g. Vehicle Insurance" value="${esc(doc?.doc_type)}"></label>
+        <label>For (vehicle no. / asset / party)<input name="subject" maxlength="120" placeholder="e.g. TN 18 AB 1234" value="${esc(doc?.subject)}"></label>
+        <label>Reference / policy no.<input name="reference_no" maxlength="120" value="${esc(doc?.reference_no)}"></label>
+        <label>Issued by<input name="issuer" maxlength="160" value="${esc(doc?.issuer)}"></label>
+        <label>Issue / start date<input type="date" name="issue_date" value="${isoDate(doc?.issue_date)}"></label>
+        <label>Deadline name<input name="deadline_label" maxlength="60" placeholder="e.g. Policy expiry" value="${esc(doc?.deadline_label)}"></label>
+        <label class="hl">Expiry / deadline date<input type="date" name="expiry_date" value="${isoDate(doc?.expiry_date)}"></label>
+        <label>Remind me<select name="remind_days">${REMIND.map((d) => `<option value="${d}" ${d === r ? 'selected' : ''}>${d} days before</option>`).join('')}</select></label>
       </div>
-      <label>Description <span class="muted">(optional)</span><textarea name="description" rows="3" maxlength="2000">${esc(doc?.description)}</textarea></label>
-      <label class="check"><input type="checkbox" name="featured" ${doc?.featured ? 'checked' : ''}> Key document (pinned on the Company Profile page)</label>
+      <div class="edit-h">Other dates in this document</div>
+      <div id="others"></div>
+      <button type="button" class="btn sm" id="addOther">+ Add date</button>
+      <label style="margin-top:14px">Summary<textarea name="summary" rows="2" maxlength="400">${esc(doc?.summary)}</textarea></label>
+      <label>Notes <span class="muted">(optional)</span><textarea name="description" rows="2" maxlength="2000">${esc(doc?.description)}</textarea></label>
+      ${editing ? `<label class="check"><input type="checkbox" name="archived" ${doc.archived ? 'checked' : ''}> Archived (old copy kept for records, no deadline alerts)</label>` : ''}
       <div class="form-error" id="docErr"></div>
-      <div class="modal-foot"><button type="button" class="btn" id="cancelDoc">Cancel</button><button class="btn primary" type="submit" id="saveDoc">${editing ? 'Save changes' : 'Upload'}</button></div>
-    </form>`);
+      <div class="modal-foot">
+        ${editing && state.aiEnabled ? '<button type="button" class="btn" id="rereadBtn" style="margin-right:auto">✦ Re-read with AI</button>' : ''}
+        <button type="button" class="btn" id="cancelDoc">Cancel</button>
+        <button class="btn primary" type="submit" id="saveDoc">${editing ? 'Save' : 'Save document'}</button>
+      </div>
+    </form>`, true);
 
-  let file = null;
-  const drop = $('#drop', body), input = $('#fileInput', body);
-  const pick = (f) => {
-    if (!f) return;
+  const form = $('#docForm', body);
+  const otherRow = (o = {}) => `<div class="repeat-row two" style="grid-template-columns:1fr 170px auto"><input data-k="label" placeholder="What (e.g. PUC expiry)" value="${esc(o.label)}"><input type="date" data-k="date" value="${isoDate(o.date)}"><button type="button" class="btn sm danger" data-rm>✕</button></div>`;
+  const setOthers = (list) => { $('#others', body).innerHTML = (list || []).map(otherRow).join(''); };
+  setOthers(doc?.other_deadlines);
+  $('#addOther', body).onclick = () => $('#others', body).insertAdjacentHTML('beforeend', otherRow());
+  body.addEventListener('click', (e) => { if (e.target.matches('[data-rm]')) e.target.closest('.repeat-row').remove(); });
+  $('#cancelDoc', body).onclick = closeModal;
+
+  let uploaded = null; // { pathname, file_name }
+  let ai = { status: editing ? doc.ai_status : null, error: editing ? doc.ai_error : null };
+  let busy = false;
+  const saveBtn = $('#saveDoc', body);
+  const aiBox = $('#aiStatus', body);
+  const showAi = (cls, html) => { aiBox.className = 'ai-status ' + cls; aiBox.innerHTML = html; };
+
+  function applyExtracted(x) {
+    const set = (name, v) => { if (v) form.elements[name].value = v; };
+    set('title', x.title); set('doc_type', x.doc_type); set('subject', x.subject); set('reference_no', x.reference_no);
+    set('issuer', x.issuer); set('issue_date', x.issue_date); set('deadline_label', x.deadline_label); set('summary', x.summary);
+    form.elements.expiry_date.value = x.expiry_date || '';
+    if (x.category && !editing) form.elements.category.value = x.category;
+    setOthers(x.other_deadlines);
+    const dl = x.expiry_date
+      ? `<b>${esc(x.deadline_label || 'Expiry')}: ${fmtDate(x.expiry_date)}</b> (${whenText(daysUntil(x.expiry_date))})`
+      : '<b>No expiry date found</b> in the document. Add one below if it has a deadline.';
+    showAi('ok', `✦ Read automatically: ${esc(x.doc_type || 'document')}${x.subject ? ' for ' + esc(x.subject) : ''}. ${dl}<br><span class="small">Please check the details before saving.</span>`);
+  }
+
+  async function runAi(promise) {
+    showAi('busy', '<span class="spin"></span> Reading the document and looking for expiry dates… (10–30 seconds)');
+    const r = await promise;
+    if (r.ok) { ai = { status: 'done', error: null }; applyExtracted(r.extracted); }
+    else { ai = { status: 'failed', error: r.error }; showAi('fail', `Couldn't read this file automatically (${esc(r.error)}). Please fill in the details below.`); }
+  }
+
+  async function pick(f) {
+    if (!f || busy) return;
     if (!/\.(pdf|jpe?g|png)$/i.test(f.name)) { $('#docErr', body).textContent = 'Only PDF, JPG or PNG files'; return; }
-    file = f; $('#docErr', body).textContent = '';
-    $('#dropText', body).innerHTML = `<b>${esc(f.name)}</b> · ${fmtSize(f.size)}<br><span class="muted small">Click to choose a different file</span>`;
-    const t = $('[name=title]', body); if (!t.value) t.value = titleFromFile(f.name);
-  };
+    $('#docErr', body).textContent = '';
+    busy = true; saveBtn.disabled = true;
+    $('#dropText', body).innerHTML = `<b>${esc(f.name)}</b> · ${fmtSize(f.size)}`;
+    if (!form.elements.title.value) form.elements.title.value = titleFromFile(f.name);
+    const prog = $('#prog', body); prog.classList.remove('hidden'); $('div', prog).style.width = '0';
+    try {
+      const blob = await upload(`docs/${slug(form.elements.category.value)}/${safeName(f.name)}`, f, {
+        access: 'private', handleUploadUrl: '/api/upload', multipart: f.size > 20 * 1024 * 1024,
+        onUploadProgress: ({ percentage }) => { $('div', prog).style.width = percentage + '%'; },
+      });
+      uploaded = { pathname: blob.pathname, file_name: f.name };
+      prog.classList.add('hidden');
+      if (state.aiEnabled) await runAi(api('/api/analyze', { method: 'POST', body: { pathname: blob.pathname } }));
+      else { ai = { status: 'manual', error: null }; showAi('fail', 'Uploaded. Automatic reading is switched off (no ANTHROPIC_API_KEY), so please fill in the details.'); }
+    } catch (err) {
+      prog.classList.add('hidden'); $('#docErr', body).textContent = 'Upload failed: ' + err.message;
+    } finally { busy = false; saveBtn.disabled = false; }
+  }
+
+  const drop = $('#drop', body), input = $('#fileInput', body);
   drop.addEventListener('click', () => input.click());
   input.addEventListener('change', () => pick(input.files[0]));
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); pick(e.dataTransfer.files[0]); });
-  $('#cancelDoc', body).addEventListener('click', closeModal);
+  if (opts.renew) setTimeout(() => input.click(), 50);
 
-  $('#docForm', body).addEventListener('submit', async (e) => {
+  $('#rereadBtn', body)?.addEventListener('click', async (e) => {
+    if (busy) return; busy = true; e.target.disabled = true; saveBtn.disabled = true;
+    try { await runAi(uploaded ? api('/api/analyze', { method: 'POST', body: { pathname: uploaded.pathname } }) : api(`/api/docs/${doc.id}/reread`, { method: 'POST' })); }
+    catch (err) { showAi('fail', esc(err.message)); }
+    finally { busy = false; e.target.disabled = false; saveBtn.disabled = false; }
+  });
+
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const f = new FormData(e.target);
-    const meta = {
-      title: f.get('title'), category: f.get('category'), visibility: f.get('visibility'),
-      doc_date: f.get('doc_date'), expiry_date: f.get('expiry_date'), description: f.get('description'), featured: !!f.get('featured'),
-    };
-    if (!editing && !file) { $('#docErr', body).textContent = 'Choose a file to upload'; return; }
-    const btn = $('#saveDoc', body); btn.disabled = true; $('#docErr', body).textContent = '';
+    if (busy) return;
+    if (!editing && !uploaded) { $('#docErr', body).textContent = 'Choose a file to upload'; return; }
+    if (opts.renew && !uploaded) { $('#docErr', body).textContent = 'Choose the renewed file'; return; }
+    const f = new FormData(form);
+    const meta = Object.fromEntries(['title', 'category', 'visibility', 'doc_type', 'subject', 'reference_no', 'issuer', 'issue_date',
+      'deadline_label', 'expiry_date', 'remind_days', 'summary', 'description'].map((k) => [k, f.get(k) || '']));
+    meta.archived = !!f.get('archived');
+    meta.other_deadlines = $$('#others .repeat-row', body).map((row) => ({ label: $('[data-k=label]', row).value.trim(), date: $('[data-k=date]', row).value })).filter((o) => o.label && o.date);
+    meta.ai_status = ai.status || 'manual';
+    meta.ai_error = ai.error || '';
+    if (uploaded) Object.assign(meta, uploaded);
+    saveBtn.disabled = true; saveBtn.textContent = 'Saving…';
     try {
-      if (file) {
-        const prog = $('#prog', body); prog.classList.remove('hidden');
-        btn.textContent = 'Uploading…';
-        const blob = await upload(`docs/${slug(meta.category)}/${safeName(file.name)}`, file, {
-          access: 'private',
-          handleUploadUrl: '/api/upload',
-          multipart: file.size > 20 * 1024 * 1024,
-          onUploadProgress: ({ percentage }) => { $('div', prog).style.width = percentage + '%'; },
-        });
-        Object.assign(meta, { pathname: blob.pathname, file_name: file.name });
-      }
-      btn.textContent = 'Saving…';
       if (editing) await api(`/api/docs/${doc.id}`, { method: 'PUT', body: meta });
       else await api('/api/docs', { method: 'POST', body: meta });
-      closeModal(); await loadDocs(); route(); toast(editing ? 'Document updated' : 'Document uploaded');
+      closeModal(); await refresh(); toast(opts.renew ? 'Renewal saved' : editing ? 'Document updated' : 'Document saved');
     } catch (err) {
-      $('#docErr', body).textContent = err.message; btn.disabled = false; btn.textContent = editing ? 'Save changes' : 'Upload';
+      $('#docErr', body).textContent = err.message; saveBtn.disabled = false; saveBtn.textContent = editing ? 'Save' : 'Save document';
     }
   });
 }
@@ -326,70 +479,6 @@ async function activityModal(doc) {
         <p class="muted small">Last 100 views and downloads.</p>`
       : '<p class="muted">Nobody has opened this document yet.</p>';
   } catch (err) { body.innerHTML = `<p class="form-error">${esc(err.message)}</p>`; }
-}
-
-// ---------------- profile editor ----------------
-function profileModal() {
-  const p = JSON.parse(JSON.stringify(state.profile || {}));
-  const row = (cls, fields) => `<div class="repeat-row ${cls}">${fields}<button type="button" class="btn sm danger" data-rm>✕</button></div>`;
-  const factRow = (f = {}) => row('', `<input data-k="label" placeholder="Label" value="${esc(f.label)}"><input data-k="value" placeholder="Value" value="${esc(f.value)}">`);
-  const msRow = (m = {}) => row('two', `<input data-k="year" placeholder="Year" value="${esc(m.year)}"><input data-k="text" placeholder="What happened" value="${esc(m.text)}">`);
-  const secBox = (s = {}) => `<div class="edit-sec" data-sec><div class="repeat-row two" style="grid-template-columns:1fr auto">
-      <input data-k="title" placeholder="Section title (e.g. Product range)" value="${esc(s.title)}"><button type="button" class="btn sm danger" data-rm-sec>Remove</button></div>
-      <textarea data-k="items" rows="4" placeholder="One point per line">${esc((s.items || []).join('\n'))}</textarea></div>`;
-  const offBox = (o = {}) => `<div class="edit-sec" data-off><div class="repeat-row office">
-      <input data-k="name" placeholder="Office name" value="${esc(o.name)}"><input data-k="phone" placeholder="Phone" value="${esc(o.phone)}"><button type="button" class="btn sm danger" data-rm-sec>Remove</button></div>
-      <input data-k="email" placeholder="Email" value="${esc(o.email)}" style="margin-bottom:8px"><textarea data-k="address" rows="2" placeholder="Address">${esc(o.address)}</textarea></div>`;
-
-  const body = openModal('Edit company profile', `
-    <form id="profForm">
-      <label>Company name<input name="name" required value="${esc(p.name)}"></label>
-      <div class="grid2">
-        <label>Tagline<input name="tagline" value="${esc(p.tagline)}"></label>
-        <label>Website<input name="website" value="${esc(p.website)}"></label>
-      </div>
-      <label>About us <span class="muted">(leave a blank line between paragraphs)</span><textarea name="intro" rows="6">${esc((p.intro || []).join('\n\n'))}</textarea></label>
-      <div class="edit-h">Key facts</div><div id="facts">${(p.facts || []).map(factRow).join('')}</div>
-      <button type="button" class="btn sm" id="addFact">+ Add fact</button>
-      <div class="edit-h">Sections</div><p class="muted small" style="margin:0 0 8px">Short points (24 characters or fewer) show as tags, longer ones as a list.</p>
-      <div id="secs">${(p.sections || []).map(secBox).join('')}</div>
-      <button type="button" class="btn sm" id="addSec">+ Add section</button>
-      <div class="edit-h">Milestones</div><div id="ms">${(p.milestones || []).map(msRow).join('')}</div>
-      <button type="button" class="btn sm" id="addMs">+ Add milestone</button>
-      <div class="edit-h">Offices</div><div id="offs">${(p.offices || []).map(offBox).join('')}</div>
-      <button type="button" class="btn sm" id="addOff">+ Add office</button>
-      <div class="form-error" id="profErr" style="margin-top:14px"></div>
-      <div class="modal-foot"><button type="button" class="btn" id="cancelProf">Cancel</button><button class="btn primary" type="submit">Save profile</button></div>
-    </form>`, true);
-
-  const add = (id, html) => $(id, body).insertAdjacentHTML('beforeend', html);
-  $('#addFact', body).onclick = () => add('#facts', factRow());
-  $('#addSec', body).onclick = () => add('#secs', secBox());
-  $('#addMs', body).onclick = () => add('#ms', msRow());
-  $('#addOff', body).onclick = () => add('#offs', offBox());
-  $('#cancelProf', body).onclick = closeModal;
-  body.addEventListener('click', (e) => {
-    if (e.target.matches('[data-rm]')) e.target.closest('.repeat-row').remove();
-    if (e.target.matches('[data-rm-sec]')) e.target.closest('.edit-sec').remove();
-  });
-  const read = (el) => Object.fromEntries($$('[data-k]', el).map((i) => [i.dataset.k, i.value.trim()]));
-
-  $('#profForm', body).addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    const profile = {
-      name: f.get('name').trim(), tagline: f.get('tagline').trim(), website: f.get('website').trim(),
-      intro: f.get('intro').split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean),
-      facts: $$('#facts .repeat-row', body).map(read).filter((x) => x.label || x.value),
-      sections: $$('[data-sec]', body).map((el) => { const r = read(el); return { title: r.title, items: r.items.split('\n').map((s) => s.trim()).filter(Boolean) }; }).filter((s) => s.title),
-      milestones: $$('#ms .repeat-row', body).map(read).filter((x) => x.year || x.text),
-      offices: $$('[data-off]', body).map(read).filter((x) => x.name || x.address),
-    };
-    try {
-      await api('/api/profile', { method: 'PUT', body: { profile } });
-      state.profile = profile; closeModal(); renderProfile(); toast('Profile saved');
-    } catch (err) { $('#profErr', body).textContent = err.message; }
-  });
 }
 
 // ---------------- users (admin) ----------------

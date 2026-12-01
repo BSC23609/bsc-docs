@@ -1,4 +1,4 @@
-// docs.bharatsteels.in — BSC Company Profile & Documents portal
+// docs.bharatsteels.in — BSC internal document register with AI deadline tracking
 const path = require('path');
 const express = require('express');
 const cookieParser = require('cookie-parser');
@@ -7,9 +7,10 @@ const jwt = require('jsonwebtoken');
 const { head, del, get, issueSignedToken, presignUrl } = require('@vercel/blob');
 const { handleUpload } = require('@vercel/blob/client');
 const { q, ensureDb } = require('./db');
-const { CATEGORIES } = require('./profile-default');
+const { CATEGORIES } = require('./categories');
+const { readDocument } = require('./ai');
 
-const BUILD = 'D01';
+const BUILD = 'D02';
 const COOKIE = 'bscdocs';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
@@ -91,7 +92,7 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/me', requireUser, (req, res) => res.json({ user: req.user, build: BUILD, categories: CATEGORIES }));
+app.get('/api/me', requireUser, (req, res) => res.json({ user: req.user, build: BUILD, categories: CATEGORIES, aiEnabled: !!process.env.ANTHROPIC_API_KEY }));
 
 app.post('/api/me/password', requireUser, wrap(async (req, res) => {
   const { current, next: nextPw } = req.body || {};
@@ -102,32 +103,18 @@ app.post('/api/me/password', requireUser, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// ---------- company profile ----------
-app.get('/api/profile', requireUser, wrap(async (req, res) => {
-  const { rows } = await q(`SELECT value, updated_at FROM settings WHERE key='profile'`);
-  res.json({ profile: rows[0]?.value || {}, updated_at: rows[0]?.updated_at });
-}));
-
-app.put('/api/profile', requireUser, requireAdmin, wrap(async (req, res) => {
-  const p = req.body && req.body.profile;
-  if (!p || typeof p !== 'object' || !p.name) return res.status(400).json({ error: 'Profile needs at least a company name' });
-  const json = JSON.stringify(p);
-  if (json.length > 100000) return res.status(400).json({ error: 'Profile is too large' });
-  await q(`INSERT INTO settings(key,value,updated_at) VALUES ('profile',$1,now())
-           ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [json]);
-  res.json({ ok: true });
-}));
-
 // ---------- documents ----------
 const DOC_COLS = `d.id, d.title, d.description, d.category, d.visibility, d.file_name, d.content_type,
-  d.size_bytes, d.doc_date, d.expiry_date, d.featured, d.created_at, d.updated_at, u.name AS uploaded_by_name`;
+  d.size_bytes, d.doc_date, d.expiry_date, d.featured, d.created_at, d.updated_at, u.name AS uploaded_by_name,
+  d.doc_type, d.subject, d.reference_no, d.issuer, d.issue_date, d.deadline_label, d.other_deadlines, d.summary,
+  d.remind_days, d.archived, d.ai_status, d.ai_error`;
 
 app.get('/api/docs', requireUser, wrap(async (req, res) => {
   const mgmt = canSeeManagement(req.user);
   const { rows } = await q(
     `SELECT ${DOC_COLS} FROM documents d LEFT JOIN users u ON u.id=d.uploaded_by
      WHERE ($1 OR d.visibility='all')
-     ORDER BY d.featured DESC, d.category, COALESCE(d.doc_date, d.created_at::date) DESC, d.id DESC`,
+     ORDER BY d.archived, d.category, d.expiry_date NULLS LAST, d.id DESC`,
     [mgmt]
   );
   res.json({ docs: rows });
@@ -160,30 +147,66 @@ async function verifyBlob(pathname) {
 function readMeta(body) {
   const title = clean(body.title, 200);
   const category = CATEGORIES.includes(body.category) ? body.category : null;
-  const visibility = body.visibility === 'management' ? 'management' : 'all';
   if (!title) throw Object.assign(new Error('Title is required'), { status: 400 });
   if (!category) throw Object.assign(new Error('Pick a category'), { status: 400 });
+  const others = Array.isArray(body.other_deadlines) ? body.other_deadlines
+    .map((d) => ({ label: clean(d && d.label, 60), date: dateOrNull(d && d.date) }))
+    .filter((d) => d.label && d.date).slice(0, 5) : [];
+  const remind = Number.parseInt(body.remind_days, 10);
   return {
-    title, category, visibility,
+    title, category,
+    visibility: body.visibility === 'management' ? 'management' : 'all',
     description: clean(body.description, 2000) || null,
     doc_date: dateOrNull(body.doc_date),
     expiry_date: dateOrNull(body.expiry_date),
     featured: !!body.featured,
+    doc_type: clean(body.doc_type, 80) || null,
+    subject: clean(body.subject, 120) || null,
+    reference_no: clean(body.reference_no, 120) || null,
+    issuer: clean(body.issuer, 160) || null,
+    issue_date: dateOrNull(body.issue_date),
+    deadline_label: clean(body.deadline_label, 60) || null,
+    other_deadlines: JSON.stringify(others),
+    summary: clean(body.summary, 400) || null,
+    remind_days: Number.isFinite(remind) && remind >= 1 && remind <= 365 ? remind : 30,
+    archived: !!body.archived,
+    ai_status: ['done', 'failed', 'skipped', 'manual'].includes(body.ai_status) ? body.ai_status : null,
+    ai_error: clean(body.ai_error, 300) || null,
   };
 }
+const META_FIELDS = ['title', 'description', 'category', 'visibility', 'doc_date', 'expiry_date', 'featured', 'doc_type', 'subject',
+  'reference_no', 'issuer', 'issue_date', 'deadline_label', 'other_deadlines', 'summary', 'remind_days', 'archived', 'ai_status', 'ai_error'];
+
+// AI read: download the private file and let Claude extract type, numbers and deadline dates
+async function aiRead(pathname, contentType) {
+  const r = await withTimeout(get(pathname, { access: 'private' }), 15000, 'Storage');
+  if (!r || r.statusCode !== 200) throw new Error('Could not fetch the file from storage');
+  const buf = Buffer.from(await new Response(r.stream).arrayBuffer());
+  return readDocument(buf, contentType || r.blob.contentType);
+}
+
+app.post('/api/analyze', requireUser, requireAdmin, wrap(async (req, res) => {
+  const blob = await verifyBlob(req.body && req.body.pathname);
+  try { res.json({ ok: true, extracted: await aiRead(blob.pathname, blob.contentType) }); }
+  catch (e) { console.warn('[ai]', e.message); res.json({ ok: false, error: e.message }); }
+}));
+
+app.post('/api/docs/:id/reread', requireUser, requireAdmin, wrap(async (req, res) => {
+  const { rows } = await q('SELECT blob_pathname, content_type FROM documents WHERE id=$1', [Number(req.params.id)]);
+  if (!rows[0]) return res.status(404).json({ error: 'Document not found' });
+  try { res.json({ ok: true, extracted: await aiRead(rows[0].blob_pathname, rows[0].content_type) }); }
+  catch (e) { console.warn('[ai]', e.message); res.json({ ok: false, error: e.message }); }
+}));
 
 // Step 2 of upload: save metadata once the blob exists
 app.post('/api/docs', requireUser, requireAdmin, wrap(async (req, res) => {
   const m = readMeta(req.body || {});
   const blob = await verifyBlob(req.body.pathname);
   const fileName = clean(req.body.file_name, 255) || blob.pathname.split('/').pop();
+  const cols = [...META_FIELDS, 'file_name', 'blob_pathname', 'blob_url', 'content_type', 'size_bytes', 'uploaded_by'];
+  const vals = [...META_FIELDS.map((k) => m[k]), fileName, blob.pathname, blob.url, blob.contentType, blob.size, req.user.id];
   const { rows } = await q(
-    `INSERT INTO documents(title, description, category, visibility, file_name, blob_pathname, blob_url,
-       content_type, size_bytes, doc_date, expiry_date, featured, uploaded_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
-    [m.title, m.description, m.category, m.visibility, fileName, blob.pathname, blob.url,
-     blob.contentType, blob.size, m.doc_date, m.expiry_date, m.featured, req.user.id]
-  );
+    `INSERT INTO documents(${cols.join(',')}) VALUES (${cols.map((_, i) => '$' + (i + 1)).join(',')}) RETURNING id`, vals);
   res.json({ ok: true, id: rows[0].id });
 }));
 
@@ -200,13 +223,10 @@ app.put('/api/docs/:id', requireUser, requireAdmin, wrap(async (req, res) => {
     file = { file_name: clean(req.body.file_name, 255) || blob.pathname.split('/').pop(), blob_pathname: blob.pathname, blob_url: blob.url, content_type: blob.contentType, size_bytes: blob.size };
     oldToDelete = d.blob_url;
   }
-  await q(
-    `UPDATE documents SET title=$1, description=$2, category=$3, visibility=$4, doc_date=$5, expiry_date=$6,
-       featured=$7, file_name=$8, blob_pathname=$9, blob_url=$10, content_type=$11, size_bytes=$12, updated_at=now()
-     WHERE id=$13`,
-    [m.title, m.description, m.category, m.visibility, m.doc_date, m.expiry_date, m.featured,
-     file.file_name, file.blob_pathname, file.blob_url, file.content_type, file.size_bytes, id]
-  );
+  const sets = { ...Object.fromEntries(META_FIELDS.map((k) => [k, m[k]])), ...file };
+  const keys = Object.keys(sets);
+  await q(`UPDATE documents SET ${keys.map((k, i) => `${k}=$${i + 1}`).join(', ')}, updated_at=now() WHERE id=$${keys.length + 1}`,
+    [...keys.map((k) => sets[k]), id]);
   if (oldToDelete) await withTimeout(del(oldToDelete), 8000, 'Storage').catch((e) => console.warn('[blob] old file delete failed', e.message));
   res.json({ ok: true });
 }));
