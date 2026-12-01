@@ -10,7 +10,7 @@ const { q, ensureDb } = require('./db');
 const { CATEGORIES, guessCategory } = require('./categories');
 const { readDocument } = require('./ai');
 
-const BUILD = 'D05';
+const BUILD = 'D06';
 const COOKIE = 'bscdocs';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
@@ -327,6 +327,36 @@ app.get('/api/health', wrap(async (req, res) => {
     ai_key: !!process.env.ANTHROPIC_API_KEY,
     jwt_secret: !!process.env.JWT_SECRET,
   });
+}));
+
+// Admin self-test: open /api/diag in the browser while signed in as admin
+app.get('/api/diag', requireUser, requireAdmin, wrap(async (req, res) => {
+  const out = { build: BUILD, checks: {} };
+  const c = out.checks;
+  c.anthropic_key = process.env.ANTHROPIC_API_KEY ? 'set (' + process.env.ANTHROPIC_API_KEY.slice(0, 10) + '…)' : 'MISSING: add ANTHROPIC_API_KEY in Vercel and redeploy';
+  c.ai_model = require('./ai').MODEL;
+  if (process.env.ANTHROPIC_API_KEY) {
+    try {
+      const r = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: { 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+        body: JSON.stringify({ model: c.ai_model, max_tokens: 10, messages: [{ role: 'user', content: 'Reply OK' }] }),
+        signal: AbortSignal.timeout(20000),
+      });
+      const j = await r.json().catch(() => ({}));
+      c.ai_call = r.ok ? 'OK' : `FAILED (${r.status}): ${j?.error?.message || 'unknown'}`;
+    } catch (e) { c.ai_call = 'FAILED: ' + e.message; }
+  }
+  c.blob_token = process.env.BLOB_READ_WRITE_TOKEN ? 'set' : 'MISSING';
+  const { rows } = await q('SELECT id, title, blob_pathname, content_type, ai_status, ai_error FROM documents ORDER BY id DESC LIMIT 1');
+  if (rows[0]) {
+    c.last_document = `#${rows[0].id} ${rows[0].title} (ai_status: ${rows[0].ai_status || '-'}${rows[0].ai_error ? ', error: ' + rows[0].ai_error : ''})`;
+    try {
+      const r = await withTimeout(get(rows[0].blob_pathname, { access: 'private' }), 15000, 'Storage');
+      c.file_read = r && r.statusCode === 200 ? `OK (${r.blob.size} bytes, ${r.blob.contentType})` : 'FAILED: not found in storage';
+    } catch (e) { c.file_read = 'FAILED: ' + e.message; }
+  }
+  res.json(out);
 }));
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
