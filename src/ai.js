@@ -1,5 +1,5 @@
 // Reads an uploaded document with Claude and pulls out type, reference numbers and deadline dates.
-const { CATEGORIES } = require('./categories');
+const { CATEGORIES, guessCategory } = require('./categories');
 
 const MODEL = process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5';
 const MAX_AI_BYTES = 25 * 1024 * 1024; // larger files are saved without AI reading
@@ -46,7 +46,7 @@ function normalise(input) {
   return {
     doc_type: str(i.doc_type, 80),
     title: str(i.title, 200),
-    category: CATEGORIES.includes(i.category) ? i.category : 'Other',
+    category: CATEGORIES.includes(i.category) && i.category !== 'Other' ? i.category : guessCategory(i.doc_type, i.title, i.summary),
     subject: str(i.subject, 120),
     reference_no: str(i.reference_no, 120),
     issuer: str(i.issuer, 160),

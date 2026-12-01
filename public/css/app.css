@@ -199,3 +199,9 @@ label.hl input{border-color:var(--blue);background:#f5faff}
   .doc-grid{grid-template-columns:1fr}
 }
 @media (max-width:560px){ .brand{display:none} }
+
+.table.bulk tr.detail-row td{background:#fafcfe;border-top:0}
+.detail-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:0 12px;padding:4px 4px 0}
+.detail-grid label{margin-bottom:8px;font-size:12px}
+.detail-grid .span2{grid-column:span 2} .detail-grid .span3{grid-column:1/-1;margin-bottom:8px}
+.nowrap{white-space:nowrap}

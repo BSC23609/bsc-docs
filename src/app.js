@@ -7,10 +7,10 @@ const jwt = require('jsonwebtoken');
 const { head, del, get, issueSignedToken, presignUrl } = require('@vercel/blob');
 const { handleUpload } = require('@vercel/blob/client');
 const { q, ensureDb } = require('./db');
-const { CATEGORIES } = require('./categories');
+const { CATEGORIES, guessCategory } = require('./categories');
 const { readDocument } = require('./ai');
 
-const BUILD = 'D04';
+const BUILD = 'D05';
 const COOKIE = 'bscdocs';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
@@ -149,9 +149,10 @@ async function verifyBlob(pathname) {
 
 function readMeta(body) {
   const title = clean(body.title, 200);
-  const category = CATEGORIES.includes(body.category) ? body.category : null;
   if (!title) throw Object.assign(new Error('Title is required'), { status: 400 });
-  if (!category) throw Object.assign(new Error('Pick a category'), { status: 400 });
+  // No category chosen ("Auto-detect") → work it out from the document details / file name
+  const category = CATEGORIES.includes(body.category) ? body.category
+    : guessCategory(body.doc_type, title, body.file_name, body.summary);
   const others = Array.isArray(body.other_deadlines) ? body.other_deadlines
     .map((d) => ({ label: clean(d && d.label, 60), date: dateOrNull(d && d.date) }))
     .filter((d) => d.label && d.date).slice(0, 5) : [];

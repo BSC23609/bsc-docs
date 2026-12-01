@@ -346,7 +346,7 @@ function docModal(doc, opts = {}) {
 
       <label>Title<input name="title" required maxlength="200" value="${esc(doc?.title)}"></label>
       <div class="grid2">
-        <label>Category<select name="category" required>${state.categories.map((c) => `<option ${doc?.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+        <label>Category<select name="category"><option value="">Auto-detect from document</option>${state.categories.map((c) => `<option ${doc?.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
         <label>Who can see it<select name="visibility">
           <option value="all" ${doc?.visibility !== 'management' ? 'selected' : ''}>All staff</option>
           <option value="management" ${doc?.visibility === 'management' ? 'selected' : ''}>Management only</option></select></label>
@@ -393,7 +393,7 @@ function docModal(doc, opts = {}) {
     set('title', x.title); set('doc_type', x.doc_type); set('subject', x.subject); set('reference_no', x.reference_no);
     set('issuer', x.issuer); set('issue_date', x.issue_date); set('deadline_label', x.deadline_label); set('summary', x.summary);
     form.elements.expiry_date.value = x.expiry_date || '';
-    if (x.category && !editing) form.elements.category.value = x.category;
+    if (x.category) form.elements.category.value = x.category;
     setOthers(x.other_deadlines);
     const dl = x.expiry_date
       ? `<b>${esc(x.deadline_label || 'Expiry')}: ${fmtDate(x.expiry_date)}</b> (${whenText(daysUntil(x.expiry_date))})`
@@ -417,7 +417,7 @@ function docModal(doc, opts = {}) {
     if (!form.elements.title.value) form.elements.title.value = titleFromFile(f.name);
     const prog = $('#prog', body); prog.classList.remove('hidden'); $('div', prog).style.width = '0';
     try {
-      const blob = await upload(`docs/${slug(form.elements.category.value)}/${safeName(f.name)}`, f, {
+      const blob = await upload(`docs/${slug(form.elements.category.value || 'uploads')}/${safeName(f.name)}`, f, {
         access: 'private', handleUploadUrl: '/api/upload', multipart: f.size > 20 * 1024 * 1024,
         onUploadProgress: ({ percentage }) => { $('div', prog).style.width = percentage + '%'; },
       });
@@ -483,8 +483,8 @@ async function explainUploadError(err) {
 // ---------------- bulk upload ----------------
 function bulkModal(files) {
   const okType = (f) => /\.(pdf|jpe?g|png)$/i.test(f.name);
-  const rows = files.map((f, i) => ({ id: i, file: f, status: okType(f) ? 'waiting' : 'bad', meta: { title: titleFromFile(f.name), category: 'Other', subject: '', expiry_date: '' } }));
-  const catOpts = (sel) => state.categories.map((c) => `<option ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('');
+  const rows = files.map((f, i) => ({ id: i, file: f, status: okType(f) ? 'waiting' : 'bad', meta: { title: titleFromFile(f.name), category: '', subject: '', expiry_date: '', doc_type: '', reference_no: '', issuer: '', issue_date: '', deadline_label: '', summary: '' }, open: false }));
+  const catOpts = (sel) => '<option value="">Auto-detect</option>' + state.categories.map((c) => `<option ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('');
   const STATUS = {
     waiting: '<span class="st muted">Waiting</span>', uploading: '<span class="st"><span class="spin"></span>Uploading</span>',
     reading: '<span class="st"><span class="spin"></span>Reading</span>', ready: '<span class="st ok">✦ Read</span>',
@@ -512,10 +512,25 @@ function bulkModal(files) {
     <td><input data-f="subject" value="${esc(r.meta.subject)}" ${r.status === 'saved' ? 'disabled' : ''}></td>
     <td><input type="date" data-f="expiry_date" value="${esc(r.meta.expiry_date)}" ${r.status === 'saved' ? 'disabled' : ''}></td>
     <td>${STATUS[r.status]}${r.error ? `<div class="small bad-t" title="${esc(r.error)}">${esc(r.error.slice(0, 60))}</div>` : ''}</td>
-    <td>${['saved', 'saving', 'uploading', 'reading'].includes(r.status) ? '' : `<button type="button" class="btn sm danger" data-rmrow="${r.id}">✕</button>`}</td></tr>`;
+    <td class="nowrap"><button type="button" class="btn sm" data-toggle="${r.id}">${r.open ? 'Hide' : 'Details'}</button>
+      ${['saved', 'saving', 'uploading', 'reading'].includes(r.status) ? '' : `<button type="button" class="btn sm danger" data-rmrow="${r.id}">✕</button>`}</td></tr>
+    ${r.open ? `<tr class="detail-row" data-row="${r.id}"><td colspan="7"><div class="detail-grid">
+      ${[['doc_type', 'Document type'], ['reference_no', 'Reference / policy no.'], ['issuer', 'Issued by'], ['deadline_label', 'Deadline name']].map(([k, l]) =>
+        `<label>${l}<input data-f="${k}" value="${esc(r.meta[k])}" ${r.status === 'saved' ? 'disabled' : ''}></label>`).join('')}
+      <label>Issue / start date<input type="date" data-f="issue_date" value="${esc(r.meta.issue_date)}" ${r.status === 'saved' ? 'disabled' : ''}></label>
+      <label class="span2">Summary<input data-f="summary" value="${esc(r.meta.summary)}" ${r.status === 'saved' ? 'disabled' : ''}></label>
+      ${(r.extracted?.other_deadlines || []).length ? `<div class="span3 muted small">Other dates found: ${r.extracted.other_deadlines.map((o) => `${esc(o.label)} ${fmtDate(o.date)}`).join(' · ')}</div>` : ''}
+    </div></td></tr>` : ''}`;
   const tbody = $('#bRows', body);
   const draw = () => {
+    // keep the cursor where the user is typing while other rows update
+    const fa = document.activeElement;
+    const keep = fa && tbody.contains(fa) && fa.dataset.f ? { row: fa.closest('tr[data-row]').dataset.row, f: fa.dataset.f, s: fa.selectionStart, e: fa.selectionEnd } : null;
     tbody.innerHTML = rows.map(rowHtml).join('');
+    if (keep) {
+      const el = $(`tr[data-row="${keep.row}"] [data-f="${keep.f}"]`, tbody);
+      if (el) { el.focus(); try { el.setSelectionRange(keep.s, keep.e); } catch {} }
+    }
     const done = rows.filter((r) => ['ready', 'manual'].includes(r.status)).length;
     const busy = rows.filter((r) => ['waiting', 'uploading', 'reading', 'saving'].includes(r.status)).length;
     const saved = rows.filter((r) => r.status === 'saved').length;
@@ -523,10 +538,12 @@ function bulkModal(files) {
     $('#bProg', body).textContent = busy ? `Processing… ${valid - busy} of ${valid} done` : saved && saved === valid ? `All ${saved} saved` : `${done} ready to save${saved ? `, ${saved} saved` : ''}`;
     $('#bSave', body).disabled = !done || rows.some((r) => r.status === 'saving');
   };
-  const redrawRow = (r) => { const tr = $(`tr[data-row="${r.id}"]`, tbody); if (tr) tr.outerHTML = rowHtml(r); draw(); };
+  const redrawRow = () => draw();
   // keep typed edits in row state
   tbody.addEventListener('input', (e) => { const tr = e.target.closest('tr'); const f = e.target.dataset.f; if (tr && f) rows.find((r) => r.id === Number(tr.dataset.row)).meta[f] = e.target.value; });
   tbody.addEventListener('click', (e) => {
+    const tg = e.target.dataset.toggle;
+    if (tg !== undefined) { const r = rows.find((x) => x.id === Number(tg)); r.open = !r.open; draw(); return; }
     const id = e.target.dataset.rmrow; if (id === undefined) return;
     const i = rows.findIndex((r) => r.id === Number(id)); rows.splice(i, 1); draw();
   });
@@ -552,7 +569,8 @@ function bulkModal(files) {
       const res = await api('/api/analyze', { method: 'POST', body: { pathname: r.pathname } });
       if (res.ok) {
         const x = res.extracted; r.extracted = x; r.ai = { status: 'done' };
-        Object.assign(r.meta, { title: x.title || r.meta.title, category: x.category || r.meta.category, subject: x.subject || '', expiry_date: x.expiry_date || '' });
+        Object.assign(r.meta, { title: x.title || r.meta.title, category: x.category || r.meta.category, subject: x.subject || '', expiry_date: x.expiry_date || '',
+          doc_type: x.doc_type || '', reference_no: x.reference_no || '', issuer: x.issuer || '', issue_date: x.issue_date || '', deadline_label: x.deadline_label || '', summary: x.summary || '' });
         r.status = 'ready';
       } else { r.ai = { status: 'failed', error: res.error }; r.error = 'AI: ' + res.error; r.status = 'manual'; }
     } catch (err) { r.ai = { status: 'failed', error: err.message }; r.error = err.message; r.status = 'manual'; }
@@ -577,8 +595,8 @@ function bulkModal(files) {
         await api('/api/docs', { method: 'POST', body: {
           pathname: r.pathname, file_name: r.file.name, visibility: vis, remind_days: remind,
           title: r.meta.title, category: r.meta.category, subject: r.meta.subject, expiry_date: r.meta.expiry_date,
-          doc_type: x.doc_type || '', reference_no: x.reference_no || '', issuer: x.issuer || '', issue_date: x.issue_date || '',
-          deadline_label: x.deadline_label || '', other_deadlines: x.other_deadlines || [], summary: x.summary || '',
+          doc_type: r.meta.doc_type, reference_no: r.meta.reference_no, issuer: r.meta.issuer, issue_date: r.meta.issue_date,
+          deadline_label: r.meta.deadline_label, other_deadlines: x.other_deadlines || [], summary: r.meta.summary,
           ai_status: r.ai?.status || 'manual', ai_error: r.ai?.error || '',
         } });
         r.status = 'saved';
