@@ -338,8 +338,8 @@ function docModal(doc, opts = {}) {
     <form id="docForm">
       ${opts.renew ? `<p class="info">Upload the renewed copy of <b>${esc(doc.title)}</b>. It replaces the old file, and the new expiry date is read automatically.</p>` : ''}
       <div class="drop" id="drop">
-        <input type="file" id="fileInput" accept="${ACCEPT}" hidden>
-        <div id="dropText">${editing ? `Current file: <b>${esc(doc.file_name)}</b><br><strong>Click or drop</strong> to ${opts.renew ? 'choose the renewed copy' : 'replace it (optional)'}` : '<strong>Click to choose</strong> or drop a PDF / JPG / PNG here'}</div>
+        <input type="file" id="fileInput" accept="${ACCEPT}" ${editing ? '' : 'multiple'} hidden>
+        <div id="dropText">${editing ? `Current file: <b>${esc(doc.file_name)}</b><br><strong>Click or drop</strong> to ${opts.renew ? 'choose the renewed copy' : 'replace it (optional)'}` : '<strong>Click to choose</strong> or drop PDF / JPG / PNG files here<br><span class="muted small">Select several files at once to bulk upload</span>'}</div>
       </div>
       <div class="progress hidden" id="prog"><div></div></div>
       <div class="ai-status hidden" id="aiStatus"></div>
@@ -432,10 +432,11 @@ function docModal(doc, opts = {}) {
 
   const drop = $('#drop', body), input = $('#fileInput', body);
   drop.addEventListener('click', () => input.click());
-  input.addEventListener('change', () => pick(input.files[0]));
+  const many = (files) => { if (!editing && files.length > 1) { closeModal(); bulkModal([...files]); return true; } return false; };
+  input.addEventListener('change', () => { if (!many(input.files)) pick(input.files[0]); });
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); pick(e.dataTransfer.files[0]); });
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); if (!many(e.dataTransfer.files)) pick(e.dataTransfer.files[0]); });
   if (opts.renew) setTimeout(() => input.click(), 50);
 
   $('#rereadBtn', body)?.addEventListener('click', async (e) => {
@@ -467,6 +468,120 @@ function docModal(doc, opts = {}) {
       $('#docErr', body).textContent = err.message; saveBtn.disabled = false; saveBtn.textContent = editing ? 'Save' : 'Save document';
     }
   });
+}
+
+// ---------------- bulk upload ----------------
+function bulkModal(files) {
+  const okType = (f) => /\.(pdf|jpe?g|png)$/i.test(f.name);
+  const rows = files.map((f, i) => ({ id: i, file: f, status: okType(f) ? 'waiting' : 'bad', meta: { title: titleFromFile(f.name), category: 'Other', subject: '', expiry_date: '' } }));
+  const catOpts = (sel) => state.categories.map((c) => `<option ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('');
+  const STATUS = {
+    waiting: '<span class="st muted">Waiting</span>', uploading: '<span class="st"><span class="spin"></span>Uploading</span>',
+    reading: '<span class="st"><span class="spin"></span>Reading</span>', ready: '<span class="st ok">✦ Read</span>',
+    manual: '<span class="st warn">Check details</span>', failed: '<span class="st bad">Upload failed</span>',
+    bad: '<span class="st bad">Not PDF/JPG/PNG</span>', saving: '<span class="st"><span class="spin"></span>Saving</span>',
+    saved: '<span class="st ok">Saved ✓</span>', error: '<span class="st bad">Save failed</span>',
+  };
+  const body = openModal(`Bulk upload (${files.length} files)`, `
+    <div class="bulk-top">
+      <label>Who can see these<select id="bVis"><option value="all">All staff</option><option value="management">Management only</option></select></label>
+      <label>Remind me<select id="bRemind">${REMIND.map((d) => `<option value="${d}" ${d === 30 ? 'selected' : ''}>${d} days before</option>`).join('')}</select></label>
+      <div class="bulk-prog" id="bProg"></div>
+    </div>
+    <div class="table-wrap"><table class="table bulk"><thead><tr><th>File</th><th>Title</th><th>Category</th><th>For (vehicle / asset)</th><th>Expiry date</th><th>Status</th><th></th></tr></thead>
+      <tbody id="bRows"></tbody></table></div>
+    <p class="muted small">AI fills in each row once the file is read. Check the titles and expiry dates, then click Save all. Rows marked "Check details" could not be read automatically, so fill them in by hand.</p>
+    <div class="form-error" id="bErr"></div>
+    <div class="modal-foot"><button type="button" class="btn" id="bCancel">Close</button><button type="button" class="btn primary" id="bSave" disabled>Save all</button></div>`, true);
+  $('.modal').classList.add('xwide');
+
+  const rowHtml = (r) => `<tr data-row="${r.id}" class="${['saved'].includes(r.status) ? 'done' : ''}">
+    <td class="fname" title="${esc(r.file.name)}">${esc(r.file.name)}<div class="muted small">${fmtSize(r.file.size)}${r.extracted?.doc_type ? ' · ' + esc(r.extracted.doc_type) : ''}</div></td>
+    <td><input data-f="title" value="${esc(r.meta.title)}" ${r.status === 'saved' ? 'disabled' : ''}></td>
+    <td><select data-f="category" ${r.status === 'saved' ? 'disabled' : ''}>${catOpts(r.meta.category)}</select></td>
+    <td><input data-f="subject" value="${esc(r.meta.subject)}" ${r.status === 'saved' ? 'disabled' : ''}></td>
+    <td><input type="date" data-f="expiry_date" value="${esc(r.meta.expiry_date)}" ${r.status === 'saved' ? 'disabled' : ''}></td>
+    <td>${STATUS[r.status]}${r.error ? `<div class="small bad-t" title="${esc(r.error)}">${esc(r.error.slice(0, 60))}</div>` : ''}</td>
+    <td>${['saved', 'saving', 'uploading', 'reading'].includes(r.status) ? '' : `<button type="button" class="btn sm danger" data-rmrow="${r.id}">✕</button>`}</td></tr>`;
+  const tbody = $('#bRows', body);
+  const draw = () => {
+    tbody.innerHTML = rows.map(rowHtml).join('');
+    const done = rows.filter((r) => ['ready', 'manual'].includes(r.status)).length;
+    const busy = rows.filter((r) => ['waiting', 'uploading', 'reading', 'saving'].includes(r.status)).length;
+    const saved = rows.filter((r) => r.status === 'saved').length;
+    const valid = rows.filter((r) => r.status !== 'bad').length;
+    $('#bProg', body).textContent = busy ? `Processing… ${valid - busy} of ${valid} done` : saved && saved === valid ? `All ${saved} saved` : `${done} ready to save${saved ? `, ${saved} saved` : ''}`;
+    $('#bSave', body).disabled = !done || rows.some((r) => r.status === 'saving');
+  };
+  const redrawRow = (r) => { const tr = $(`tr[data-row="${r.id}"]`, tbody); if (tr) tr.outerHTML = rowHtml(r); draw(); };
+  // keep typed edits in row state
+  tbody.addEventListener('input', (e) => { const tr = e.target.closest('tr'); const f = e.target.dataset.f; if (tr && f) rows.find((r) => r.id === Number(tr.dataset.row)).meta[f] = e.target.value; });
+  tbody.addEventListener('click', (e) => {
+    const id = e.target.dataset.rmrow; if (id === undefined) return;
+    const i = rows.findIndex((r) => r.id === Number(id)); rows.splice(i, 1); draw();
+  });
+  let cancelled = false;
+  $('#bCancel', body).onclick = () => {
+    const pending = rows.filter((r) => ['ready', 'manual'].includes(r.status)).length;
+    if (pending && !confirm(`${pending} file(s) are uploaded but not saved yet. Close anyway?`)) return;
+    cancelled = true; closeModal(); refresh();
+  };
+
+  async function processRow(r) {
+    if (cancelled) return;
+    r.status = 'uploading'; draw();
+    try {
+      const blob = await upload(`docs/bulk/${safeName(r.file.name)}`, r.file, {
+        access: 'private', handleUploadUrl: '/api/upload', multipart: r.file.size > 20 * 1024 * 1024,
+      });
+      r.pathname = blob.pathname;
+    } catch (err) { r.status = 'failed'; r.error = err.message; return draw(); }
+    if (!state.aiEnabled) { r.status = 'manual'; r.ai = { status: 'manual' }; return draw(); }
+    r.status = 'reading'; draw();
+    try {
+      const res = await api('/api/analyze', { method: 'POST', body: { pathname: r.pathname } });
+      if (res.ok) {
+        const x = res.extracted; r.extracted = x; r.ai = { status: 'done' };
+        Object.assign(r.meta, { title: x.title || r.meta.title, category: x.category || r.meta.category, subject: x.subject || '', expiry_date: x.expiry_date || '' });
+        r.status = 'ready';
+      } else { r.ai = { status: 'failed', error: res.error }; r.error = 'AI: ' + res.error; r.status = 'manual'; }
+    } catch (err) { r.ai = { status: 'failed', error: err.message }; r.error = err.message; r.status = 'manual'; }
+    redrawRow(r);
+  }
+  // 3 files at a time
+  (async () => {
+    const queue = rows.filter((r) => r.status === 'waiting');
+    draw();
+    await Promise.all([0, 1, 2].map(async () => { while (queue.length && !cancelled) await processRow(queue.shift()); }));
+    draw();
+  })();
+
+  $('#bSave', body).onclick = async () => {
+    $('#bErr', body).textContent = '';
+    const vis = $('#bVis', body).value, remind = $('#bRemind', body).value;
+    for (const r of rows.filter((x) => ['ready', 'manual', 'error'].includes(x.status) && x.pathname)) {
+      if (!r.meta.title.trim()) { r.status = 'error'; r.error = 'Title is required'; redrawRow(r); continue; }
+      r.status = 'saving'; r.error = null; redrawRow(r);
+      const x = r.extracted || {};
+      try {
+        await api('/api/docs', { method: 'POST', body: {
+          pathname: r.pathname, file_name: r.file.name, visibility: vis, remind_days: remind,
+          title: r.meta.title, category: r.meta.category, subject: r.meta.subject, expiry_date: r.meta.expiry_date,
+          doc_type: x.doc_type || '', reference_no: x.reference_no || '', issuer: x.issuer || '', issue_date: x.issue_date || '',
+          deadline_label: x.deadline_label || '', other_deadlines: x.other_deadlines || [], summary: x.summary || '',
+          ai_status: r.ai?.status || 'manual', ai_error: r.ai?.error || '',
+        } });
+        r.status = 'saved';
+      } catch (err) { r.status = 'error'; r.error = err.message; }
+      redrawRow(r);
+    }
+    await loadDocs();
+    const savedN = rows.filter((r) => r.status === 'saved').length;
+    const skipped = rows.filter((r) => r.status === 'bad').length;
+    const left = rows.filter((r) => !['saved', 'bad'].includes(r.status)).length;
+    if (!left) { closeModal(); route(); toast(`${savedN} documents saved${skipped ? `, ${skipped} unsupported file(s) skipped` : ''}`); }
+    else $('#bErr', body).textContent = `${left} file(s) not saved. Fix or remove them, then click Save all again.`;
+  };
 }
 
 async function activityModal(doc) {

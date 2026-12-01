@@ -10,7 +10,7 @@ const { q, ensureDb } = require('./db');
 const { CATEGORIES } = require('./categories');
 const { readDocument } = require('./ai');
 
-const BUILD = 'D02';
+const BUILD = 'D03';
 const COOKIE = 'bscdocs';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
