@@ -10,7 +10,7 @@ const { q, ensureDb } = require('./db');
 const { CATEGORIES, guessCategory } = require('./categories');
 const { readDocument } = require('./ai');
 
-const BUILD = 'D06';
+const BUILD = 'D07';
 const COOKIE = 'bscdocs';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
@@ -195,11 +195,26 @@ app.post('/api/analyze', requireUser, requireAdmin, wrap(async (req, res) => {
   catch (e) { console.warn('[ai]', e.message); res.json({ ok: false, error: e.message }); }
 }));
 
+// Re-read a saved document. With { save: true } the extracted details are written straight to the record.
 app.post('/api/docs/:id/reread', requireUser, requireAdmin, wrap(async (req, res) => {
-  const { rows } = await q('SELECT blob_pathname, content_type FROM documents WHERE id=$1', [Number(req.params.id)]);
-  if (!rows[0]) return res.status(404).json({ error: 'Document not found' });
-  try { res.json({ ok: true, extracted: await aiRead(rows[0].blob_pathname, rows[0].content_type) }); }
-  catch (e) { console.warn('[ai]', e.message); res.json({ ok: false, error: e.message }); }
+  const id = Number(req.params.id);
+  const { rows } = await q('SELECT * FROM documents WHERE id=$1', [id]);
+  const d = rows[0];
+  if (!d) return res.status(404).json({ error: 'Document not found' });
+  let x;
+  try { x = await aiRead(d.blob_pathname, d.content_type); }
+  catch (e) {
+    console.warn('[ai]', e.message);
+    if (req.body && req.body.save) await q(`UPDATE documents SET ai_status='failed', ai_error=$1, updated_at=now() WHERE id=$2`, [e.message.slice(0, 300), id]);
+    return res.json({ ok: false, error: e.message });
+  }
+  if (req.body && req.body.save) {
+    await q(`UPDATE documents SET doc_type=$1, subject=$2, reference_no=$3, issuer=$4, issue_date=$5, expiry_date=$6,
+      deadline_label=$7, other_deadlines=$8, summary=$9, category=$10, ai_status='done', ai_error=NULL, updated_at=now() WHERE id=$11`,
+      [x.doc_type, x.subject, x.reference_no, x.issuer, x.issue_date, x.expiry_date, x.deadline_label,
+       JSON.stringify(x.other_deadlines || []), x.summary, x.category, id]);
+  }
+  res.json({ ok: true, extracted: x });
 }));
 
 // Step 2 of upload: save metadata once the blob exists
@@ -353,7 +368,7 @@ app.get('/api/diag', requireUser, requireAdmin, wrap(async (req, res) => {
     c.last_document = `#${rows[0].id} ${rows[0].title} (ai_status: ${rows[0].ai_status || '-'}${rows[0].ai_error ? ', error: ' + rows[0].ai_error : ''})`;
     try {
       const r = await withTimeout(get(rows[0].blob_pathname, { access: 'private' }), 15000, 'Storage');
-      c.file_read = r && r.statusCode === 200 ? `OK (${r.blob.size} bytes, ${r.blob.contentType})` : 'FAILED: not found in storage';
+      c.file_read = r && r.statusCode === 200 ? `OK (${r.blob.contentType || 'file'}${r.blob.size ? ', ' + Math.round(r.blob.size / 1024) + ' KB' : ''})` : 'FAILED: not found in storage';
     } catch (e) { c.file_read = 'FAILED: ' + e.message; }
   }
   res.json(out);

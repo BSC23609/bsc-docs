@@ -257,6 +257,7 @@ function docCard(d) {
         <a class="btn sm primary" href="${fileUrl(d)}" target="_blank" rel="noopener">Open</a>
         <a class="btn sm" href="${fileUrl(d, true)}">Download</a>
         ${isAdmin() ? `<button class="btn sm" data-edit="${d.id}">Edit</button>
+          <button class="btn sm ai-btn" data-check="${d.id}">✦ ${d.ai_status === 'done' ? 'Re-check' : 'Check with AI'}</button>
           <button class="btn sm" data-activity="${d.id}">Activity</button>
           <button class="btn sm danger" data-del="${d.id}">Delete</button>` : ''}
       </div>
@@ -301,6 +302,18 @@ function bindDocActions(root) {
     if (t.dataset.edit) docModal(find(t.dataset.edit));
     if (t.dataset.renew) docModal(find(t.dataset.renew), { renew: true });
     if (t.dataset.activity) activityModal(find(t.dataset.activity));
+    if (t.dataset.check) {
+      const d = find(t.dataset.check);
+      t.disabled = true; t.innerHTML = '<span class="spin"></span>Reading…';
+      try {
+        const r = await api(`/api/docs/${d.id}/reread`, { method: 'POST', body: { save: true } });
+        await refresh();
+        if (r.ok) {
+          const x = r.extracted;
+          toast(`${x.doc_type || 'Document'} → ${x.category}. ${x.expiry_date ? (x.deadline_label || 'Expiry') + ': ' + fmtDate(x.expiry_date) : 'No expiry date in this document'}`);
+        } else toast('Could not read: ' + r.error, true);
+      } catch (err) { toast(err.message, true); t.disabled = false; t.textContent = '✦ Check with AI'; }
+    }
     if (t.dataset.del) {
       const d = find(t.dataset.del);
       if (!confirm(`Delete "${d.title}"? The file will be removed permanently.\n\nTip: to keep an old copy for records, use Edit → Archive instead.`)) return;
@@ -638,6 +651,24 @@ async function loadUsers() {
       <td><button class="btn sm" data-user="${u.id}">Edit</button></td></tr>`).join('');
 }
 $('#addUserBtn').addEventListener('click', () => userModal());
+$('#sysCheckBtn').addEventListener('click', async () => {
+  const body = openModal('System check', '<p><span class="spin"></span> Testing AI key, AI connection and file storage…</p>');
+  try {
+    const { build, checks: c } = await api('/api/diag');
+    const good = (v) => /^(OK|set)/.test(String(v));
+    const row = (label, v, help) => `<tr><td>${label}</td><td class="${v === undefined ? '' : good(v) ? 'chk-ok' : 'chk-bad'}">${esc(v ?? 'not tested')}</td><td class="muted small">${help}</td></tr>`;
+    body.innerHTML = `<div class="table-wrap"><table class="table">
+      <tr><th>Check</th><th>Result</th><th>If it fails</th></tr>
+      <tr><td>Build</td><td><b>${esc(build)}</b></td><td></td></tr>
+      ${row('AI key (ANTHROPIC_API_KEY)', c.anthropic_key, 'Add the key in Vercel → Settings → Environment Variables, then Redeploy')}
+      ${row('AI connection (' + esc(c.ai_model) + ')', c.ai_call, '401 = wrong key · credit/billing = add credit at console.anthropic.com · 404 = tell your developer')}
+      ${row('File storage (BLOB_READ_WRITE_TOKEN)', c.blob_token, 'Connect the Blob store to this project with prefix BLOB, then Redeploy')}
+      ${row('Reading last uploaded file', c.file_read, 'File missing in storage: upload it again')}
+    </table></div>
+    ${c.last_document ? `<p class="muted small">Last document: ${esc(c.last_document)}</p>` : ''}
+    <p class="small">When everything shows OK, use <b>✦ Check with AI</b> on any document that has no details yet.</p>`;
+  } catch (err) { body.innerHTML = `<p class="form-error">${esc(err.message)}</p>`; }
+});
 $('#userTable').addEventListener('click', (e) => { if (e.target.dataset.user) userModal(users.find((u) => u.id === Number(e.target.dataset.user))); });
 
 function userModal(u) {

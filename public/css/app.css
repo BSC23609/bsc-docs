@@ -205,3 +205,5 @@ label.hl input{border-color:var(--blue);background:#f5faff}
 .detail-grid label{margin-bottom:8px;font-size:12px}
 .detail-grid .span2{grid-column:span 2} .detail-grid .span3{grid-column:1/-1;margin-bottom:8px}
 .nowrap{white-space:nowrap}
+.chk-ok{color:var(--green);font-weight:600}.chk-bad{color:var(--red);font-weight:600}
+.btn.ai-btn{color:var(--blue-d);border-color:#b9d3e8}
