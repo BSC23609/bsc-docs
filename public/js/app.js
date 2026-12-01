@@ -426,7 +426,7 @@ function docModal(doc, opts = {}) {
       if (state.aiEnabled) await runAi(api('/api/analyze', { method: 'POST', body: { pathname: blob.pathname } }));
       else { ai = { status: 'manual', error: null }; showAi('fail', 'Uploaded. Automatic reading is switched off (no ANTHROPIC_API_KEY), so please fill in the details.'); }
     } catch (err) {
-      prog.classList.add('hidden'); $('#docErr', body).textContent = 'Upload failed: ' + err.message;
+      prog.classList.add('hidden'); $('#docErr', body).textContent = 'Upload failed: ' + await explainUploadError(err);
     } finally { busy = false; saveBtn.disabled = false; }
   }
 
@@ -468,6 +468,16 @@ function docModal(doc, opts = {}) {
       $('#docErr', body).textContent = err.message; saveBtn.disabled = false; saveBtn.textContent = editing ? 'Save' : 'Save document';
     }
   });
+}
+
+// Turn the SDK's generic "Failed to retrieve the client token" into the real reason
+async function explainUploadError(err) {
+  if (!/client token/i.test(err.message)) return err.message;
+  try {
+    const h = await (await fetch('/api/health')).json();
+    if (!h.blob_token) return 'File storage is not connected: BLOB_READ_WRITE_TOKEN is missing in Vercel. Connect the Blob store to this project, then redeploy.';
+  } catch {}
+  return err.message + '. Please sign out and sign in again; if it continues, check the Blob store in Vercel.';
 }
 
 // ---------------- bulk upload ----------------
@@ -535,7 +545,7 @@ function bulkModal(files) {
         access: 'private', handleUploadUrl: '/api/upload', multipart: r.file.size > 20 * 1024 * 1024,
       });
       r.pathname = blob.pathname;
-    } catch (err) { r.status = 'failed'; r.error = err.message; return draw(); }
+    } catch (err) { r.status = 'failed'; r.error = await explainUploadError(err); return draw(); }
     if (!state.aiEnabled) { r.status = 'manual'; r.ai = { status: 'manual' }; return draw(); }
     r.status = 'reading'; draw();
     try {

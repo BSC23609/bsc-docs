@@ -10,7 +10,7 @@ const { q, ensureDb } = require('./db');
 const { CATEGORIES } = require('./categories');
 const { readDocument } = require('./ai');
 
-const BUILD = 'D03';
+const BUILD = 'D04';
 const COOKIE = 'bscdocs';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
@@ -123,6 +123,9 @@ app.get('/api/docs', requireUser, wrap(async (req, res) => {
 // Step 1 of upload: browser asks for a client token, then sends the file straight to Vercel Blob
 // (bypasses the 4.5 MB function body limit).
 app.post('/api/upload', requireUser, requireAdmin, wrap(async (req, res) => {
+  if (!process.env.BLOB_READ_WRITE_TOKEN) {
+    return res.status(500).json({ error: 'BLOB_READ_WRITE_TOKEN is not set in Vercel. Connect the Blob store to this project (Storage → your store → Connect Project) and redeploy.' });
+  }
   const result = await handleUpload({
     body: req.body,
     request: req,
@@ -317,7 +320,12 @@ app.put('/api/users/:id', requireUser, requireAdmin, wrap(async (req, res) => {
 // ---------- health + static ----------
 app.get('/api/health', wrap(async (req, res) => {
   await ensureDb();
-  res.json({ ok: true, build: BUILD });
+  res.json({
+    ok: true, build: BUILD,
+    blob_token: !!process.env.BLOB_READ_WRITE_TOKEN,
+    ai_key: !!process.env.ANTHROPIC_API_KEY,
+    jwt_secret: !!process.env.JWT_SECRET,
+  });
 }));
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
