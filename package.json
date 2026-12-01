@@ -1,0 +1,26 @@
+{
+  "name": "bsc-docs",
+  "version": "1.0.0",
+  "description": "docs.bharatsteels.in — BSC company profile and documents portal",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build:blob": "esbuild scripts/blob-entry.js --bundle --format=esm --minify --platform=browser --outfile=public/js/blob-client.js"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@vercel/blob": "^2.9.0",
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
