@@ -51,7 +51,7 @@ function deadlineItems(docs = state.docs) {
       const days = daysUntil(isoDate(date));
       out.push({ doc: d, label, date: isoDate(date), days, main, status: days < 0 ? 'expired' : days <= remind ? 'due' : 'ok' });
     };
-    push(d.deadline_label || 'Expiry', d.expiry_date, true);
+    push('Valid till', d.expiry_date, true);
     (d.other_deadlines || []).forEach((o) => push(o.label, o.date, false));
   });
   return out.sort((a, b) => a.days - b.days);
@@ -67,6 +67,13 @@ function docStatus(d) {
 }
 
 const docName = (d) => d.doc_type || d.title;
+// "valid till 05 Dec 2026 · 4 days left" / "expired on 05 Dec 2026 · 11 days ago"
+function validText(date, days) {
+  const n = Math.abs(days), d = fmtDate(date);
+  if (days < 0) return `expired on ${d} (${n} day${n === 1 ? '' : 's'} ago)`;
+  if (days === 0) return `valid till ${d} (expires today)`;
+  return `valid till ${d} (${n} day${n === 1 ? '' : 's'} left)`;
+}
 function whenText(days) {
   if (days < -1) return `expired ${-days} days ago`;
   if (days === -1) return 'expired yesterday';
@@ -78,20 +85,19 @@ function whenText(days) {
 function alertHeadline(i) {
   const d = i.doc;
   const what = i.main ? docName(d) : `${i.label} (${docName(d)})`;
-  return `${what}${d.subject ? ' for ' + d.subject : ''} ${whenText(i.days)}`;
+  return `${what}${d.subject ? ' for ' + d.subject : ''}: ${i.main ? validText(i.date, i.days) : whenText(i.days) + ' (' + fmtDate(i.date) + ')'}`;
 }
 
 function deadlineBadge(d) {
   const items = deadlineItems([d]);
   if (d.archived) return '<span class="badge arch">Archived</span>';
-  if (!items.length) return d.expiry_date ? '' : '<span class="badge none">No expiry date</span>';
+  if (!items.length) return d.expiry_date ? '' : '<span class="badge none">No valid-till date</span>';
   const i = items[0];
   const cls = i.status === 'expired' ? 'exp' : i.status === 'due' ? 'soon' : 'valid';
-  const lbl = i.label && i.label !== 'Expiry' ? ` (${i.label})` : '';
   const n = Math.abs(i.days);
-  const txt = i.status === 'ok' ? `${i.label}: ${fmtDate(i.date)}`
-    : i.days < 0 ? `Expired ${n} day${n === 1 ? '' : 's'} ago${lbl}`
-    : i.days === 0 ? `Expires today${lbl}` : `Due in ${n} day${n === 1 ? '' : 's'}${lbl}`;
+  const txt = i.main
+    ? (i.days < 0 ? `Expired on ${fmtDate(i.date)}` : i.status === 'due' ? `Valid till ${fmtDate(i.date)} · ${n === 0 ? 'expires today' : n + ' day' + (n === 1 ? '' : 's') + ' left'}` : `Valid till ${fmtDate(i.date)}`)
+    : `${i.label}: ${fmtDate(i.date)}${i.days < 0 ? ' (expired)' : i.status === 'due' ? ` · ${n} days left` : ''}`;
   return `<span class="badge ${cls}">${esc(txt)}</span>`;
 }
 
@@ -204,14 +210,14 @@ function renderDeadlines() {
       ${card('amber', week.length, 'Due in 7 days', '#/docs')}
       ${card('amber2', due.length, 'Due soon (reminder window)', '#/docs')}
       ${card('green', okDocs.length, 'Valid documents', '#/docs')}
-      ${card('grey', noDate.length, 'No expiry date', '#/docs')}
+      ${card('grey', noDate.length, 'No valid-till date', '#/docs')}
     </div>
-    ${!state.docs.length ? `<div class="empty"><h3>No documents yet</h3>${isAdmin() ? 'Upload insurance copies, vehicle papers, licences and certificates. Each file is read automatically and its expiry date is tracked here.' : 'Documents will appear once the administrator uploads them.'}</div>` : ''}
+    ${!state.docs.length ? `<div class="empty"><h3>No documents yet</h3>${isAdmin() ? 'Upload insurance copies, vehicle papers, licences and certificates. Each file is read automatically and its valid-till date is tracked here.' : 'Documents will appear once the administrator uploads them.'}</div>` : ''}
     ${state.docs.length && !expired.length && !due.length ? '<div class="allclear">All clear: nothing has expired and nothing is due within its reminder window.</div>' : ''}
     ${expired.length ? `<h2 class="sec-h red">Expired, action needed (${expired.length})</h2>${expired.map(alertRow).join('')}` : ''}
     ${due.length ? `<h2 class="sec-h amber">Due soon (${due.length})</h2>${due.map(alertRow).join('')}` : ''}
     ${upcoming.length ? `<h2 class="sec-h">Coming up in the next 90 days (${upcoming.length})</h2>${upcoming.map(alertRow).join('')}` : ''}
-    ${noDate.length && isAdmin() ? `<p class="muted small" style="margin-top:22px">${noDate.length} document(s) have no expiry date. If one should have a deadline, open <a href="#/docs">Documents</a> and edit it.</p>` : ''}`;
+    ${noDate.length && isAdmin() ? `<p class="muted small" style="margin-top:22px">${noDate.length} document(s) have no valid-till date. If one should have one, open <a href="#/docs">Documents</a> and edit it.</p>` : ''}`;
   bindDocActions($('#view-deadlines'));
 }
 
@@ -242,8 +248,8 @@ function docCard(d) {
         ${d.subject ? `<span><i>For</i>${esc(d.subject)}</span>` : ''}
         ${d.reference_no ? `<span><i>Ref no.</i>${esc(d.reference_no)}</span>` : ''}
         ${d.issuer ? `<span><i>Issued by</i>${esc(d.issuer)}</span>` : ''}
-        ${d.issue_date ? `<span><i>Issued</i>${fmtDate(d.issue_date)}</span>` : ''}
-        ${d.expiry_date ? `<span><i>${esc(d.deadline_label || 'Expiry')}</i>${fmtDate(d.expiry_date)}</span>` : ''}
+        ${d.issue_date ? `<span><i>Valid from</i>${fmtDate(d.issue_date)}</span>` : ''}
+        ${d.expiry_date ? `<span><i>Valid till</i><b>${fmtDate(d.expiry_date)}</b></span>` : ''}
       </div>
       ${extra ? `<div class="meta">Other dates: ${extra}</div>` : ''}
       ${d.summary ? `<p class="desc">${esc(d.summary)}</p>` : ''}
@@ -279,7 +285,7 @@ function renderDocs() {
   const el = $('#docList');
   updateSelBar(list);
   if (!state.docs.length) {
-    el.innerHTML = `<div class="empty"><h3>No documents yet</h3>${isAdmin() ? 'Use <b>+ Upload document</b>. The file is read automatically and its expiry date is filled in for you.' : 'Documents will appear here once the administrator uploads them.'}</div>`;
+    el.innerHTML = `<div class="empty"><h3>No documents yet</h3>${isAdmin() ? 'Use <b>+ Upload document</b>. The file is read automatically and its valid-till date is filled in for you.' : 'Documents will appear here once the administrator uploads them.'}</div>`;
     return;
   }
   if (!list.length) { el.innerHTML = '<div class="empty"><h3>No matches</h3>Try a different search, status or category.</div>'; return; }
@@ -368,7 +374,7 @@ function bindDocActions(root) {
         await refresh();
         if (r.ok) {
           const x = r.extracted;
-          toast(`${x.doc_type || 'Document'} → ${x.category}. ${x.expiry_date ? (x.deadline_label || 'Expiry') + ': ' + fmtDate(x.expiry_date) : 'No expiry date in this document'}`);
+          toast(`${x.doc_type || 'Document'} → ${x.category}. ${x.expiry_date ? 'Valid till ' + fmtDate(x.expiry_date) : 'No valid-till date in this document'}`);
         } else toast('Could not read: ' + r.error, true);
       } catch (err) { toast(err.message, true); t.disabled = false; t.textContent = '✦ Check with AI'; }
     }
@@ -407,7 +413,7 @@ function docModal(doc, opts = {}) {
   const r = doc?.remind_days || 30;
   const body = openModal(opts.renew ? 'Upload renewal' : editing ? 'Edit document' : 'Upload document', `
     <form id="docForm">
-      ${opts.renew ? `<p class="info">Upload the renewed copy of <b>${esc(doc.title)}</b>. It replaces the old file, and the new expiry date is read automatically.</p>` : ''}
+      ${opts.renew ? `<p class="info">Upload the renewed copy of <b>${esc(doc.title)}</b>. It replaces the old file, and the new valid-till date is read automatically.</p>` : ''}
       <div class="drop" id="drop">
         <input type="file" id="fileInput" accept="${ACCEPT}" ${editing ? '' : 'multiple'} hidden>
         <div id="dropText">${editing ? `Current file: <b>${esc(doc.file_name)}</b><br><strong>Click or drop</strong> to ${opts.renew ? 'choose the renewed copy' : 'replace it (optional)'}` : '<strong>Click to choose</strong> or drop PDF / JPG / PNG files here<br><span class="muted small">Select several files at once to bulk upload</span>'}</div>
@@ -425,9 +431,9 @@ function docModal(doc, opts = {}) {
         <label>For (vehicle no. / asset / party)<input name="subject" maxlength="120" placeholder="e.g. TN 18 AB 1234" value="${esc(doc?.subject)}"></label>
         <label>Reference / policy no.<input name="reference_no" maxlength="120" value="${esc(doc?.reference_no)}"></label>
         <label>Issued by<input name="issuer" maxlength="160" value="${esc(doc?.issuer)}"></label>
-        <label>Issue / start date<input type="date" name="issue_date" value="${isoDate(doc?.issue_date)}"></label>
+        <label>Valid from (issue date)<input type="date" name="issue_date" value="${isoDate(doc?.issue_date)}"></label>
         <label>Deadline name<input name="deadline_label" maxlength="60" placeholder="e.g. Policy expiry" value="${esc(doc?.deadline_label)}"></label>
-        <label class="hl">Expiry / deadline date<input type="date" name="expiry_date" value="${isoDate(doc?.expiry_date)}"></label>
+        <label class="hl">Valid till<input type="date" name="expiry_date" value="${isoDate(doc?.expiry_date)}"></label>
         <label>Remind me<select name="remind_days">${REMIND.map((d) => `<option value="${d}" ${d === r ? 'selected' : ''}>${d} days before</option>`).join('')}</select></label>
       </div>
       <div class="edit-h">Other dates in this document</div>
@@ -467,13 +473,13 @@ function docModal(doc, opts = {}) {
     if (x.category) form.elements.category.value = x.category;
     setOthers(x.other_deadlines);
     const dl = x.expiry_date
-      ? `<b>${esc(x.deadline_label || 'Expiry')}: ${fmtDate(x.expiry_date)}</b> (${whenText(daysUntil(x.expiry_date))})`
-      : '<b>No expiry date found</b> in the document. Add one below if it has a deadline.';
+      ? `<b>Valid till ${fmtDate(x.expiry_date)}</b> (${validText(x.expiry_date, daysUntil(x.expiry_date)).replace(/^.*\(|\)$/g, '')})`
+      : '<b>No valid-till date found</b> in the document. Add one below if it has one.';
     showAi('ok', `✦ Read automatically: ${esc(x.doc_type || 'document')}${x.subject ? ' for ' + esc(x.subject) : ''}. ${dl}<br><span class="small">Please check the details before saving.</span>`);
   }
 
   async function runAi(promise) {
-    showAi('busy', '<span class="spin"></span> Reading the document and looking for expiry dates… (10–30 seconds)');
+    showAi('busy', '<span class="spin"></span> Reading the document and finding its valid-till date… (10–30 seconds)');
     const r = await promise;
     if (r.ok) { ai = { status: 'done', error: null }; applyExtracted(r.extracted); }
     else { ai = { status: 'failed', error: r.error }; showAi('fail', `Couldn't read this file automatically (${esc(r.error)}). Please fill in the details below.`); }
@@ -569,9 +575,9 @@ function bulkModal(files) {
       <label>Remind me<select id="bRemind">${REMIND.map((d) => `<option value="${d}" ${d === 30 ? 'selected' : ''}>${d} days before</option>`).join('')}</select></label>
       <div class="bulk-prog" id="bProg"></div>
     </div>
-    <div class="table-wrap"><table class="table bulk"><thead><tr><th>File</th><th>Title</th><th>Category</th><th>For (vehicle / asset)</th><th>Expiry date</th><th>Status</th><th></th></tr></thead>
+    <div class="table-wrap"><table class="table bulk"><thead><tr><th>File</th><th>Title</th><th>Category</th><th>For (vehicle / asset)</th><th>Valid till</th><th>Status</th><th></th></tr></thead>
       <tbody id="bRows"></tbody></table></div>
-    <p class="muted small">AI fills in each row once the file is read. Check the titles and expiry dates, then click Save all. Rows marked "Check details" could not be read automatically, so fill them in by hand.</p>
+    <p class="muted small">AI fills in each row once the file is read. Check the titles and valid-till dates, then click Save all. Rows marked "Check details" could not be read automatically, so fill them in by hand.</p>
     <div class="form-error" id="bErr"></div>
     <div class="modal-foot"><button type="button" class="btn" id="bCancel">Close</button><button type="button" class="btn primary" id="bSave" disabled>Save all</button></div>`, true);
   $('.modal').classList.add('xwide');
@@ -588,7 +594,7 @@ function bulkModal(files) {
     ${r.open ? `<tr class="detail-row" data-row="${r.id}"><td colspan="7"><div class="detail-grid">
       ${[['doc_type', 'Document type'], ['reference_no', 'Reference / policy no.'], ['issuer', 'Issued by'], ['deadline_label', 'Deadline name']].map(([k, l]) =>
         `<label>${l}<input data-f="${k}" value="${esc(r.meta[k])}" ${r.status === 'saved' ? 'disabled' : ''}></label>`).join('')}
-      <label>Issue / start date<input type="date" data-f="issue_date" value="${esc(r.meta.issue_date)}" ${r.status === 'saved' ? 'disabled' : ''}></label>
+      <label>Valid from (issue date)<input type="date" data-f="issue_date" value="${esc(r.meta.issue_date)}" ${r.status === 'saved' ? 'disabled' : ''}></label>
       <label class="span2">Summary<input data-f="summary" value="${esc(r.meta.summary)}" ${r.status === 'saved' ? 'disabled' : ''}></label>
       ${(r.extracted?.other_deadlines || []).length ? `<div class="span3 muted small">Other dates found: ${r.extracted.other_deadlines.map((o) => `${esc(o.label)} ${fmtDate(o.date)}`).join(' · ')}</div>` : ''}
     </div></td></tr>` : ''}`;

@@ -16,8 +16,8 @@ const TOOL = {
       subject: { type: 'string', description: 'What/who the document covers: vehicle registration number, machine, premises, person or contract party. Empty if none.' },
       reference_no: { type: 'string', description: 'Policy / certificate / licence / agreement number. Empty if none.' },
       issuer: { type: 'string', description: 'Issuing company or authority, e.g. insurer name, RTO, department. Empty if none.' },
-      issue_date: { type: 'string', description: 'Issue / start date as YYYY-MM-DD, or empty.' },
-      expiry_date: { type: 'string', description: 'The main deadline as YYYY-MM-DD: expiry, valid-till, renewal-due or end date. If several, pick the one that needs action first. Empty if the document has no deadline.' },
+      issue_date: { type: 'string', description: 'Valid-from / issue / start date as YYYY-MM-DD, or empty.' },
+      expiry_date: { type: 'string', description: 'The VALID TILL date as YYYY-MM-DD: the last date the document is valid ("valid up to", "valid till", "validity", "period of insurance ... to", "expiry", "renewal due", "agreement ends"). If a validity period is given as from-to, use the "to" date. If several, pick the one that needs action first. Empty if the document has no end of validity.' },
       deadline_label: { type: 'string', description: 'What the deadline means in 2-4 words, e.g. "Policy expiry", "Fitness valid till", "Renewal due", "Agreement ends". Empty if no deadline.' },
       other_deadlines: {
         type: 'array',
@@ -34,7 +34,7 @@ const PROMPT = `This document belongs to Bharat Steel (Chennai) Pvt. Ltd., an In
 Read it (including scanned pages and stamps) and call record_document with the details.
 Rules:
 - Dates must be YYYY-MM-DD. Indian documents usually write dates as DD/MM/YYYY; convert carefully.
-- For insurance, use the policy end date ("to"/"expiry", often "midnight of"). For certificates and licences, use the valid-till date.
+- expiry_date is the VALID TILL date. For insurance, use the policy end date ("to"/"expiry", often "midnight of"). For certificates, licences, permits, FC and PUC, use the "valid up to"/"valid till"/validity end date. If only a validity period is printed (e.g. "valid for 1 year from 10-03-2026"), calculate the end date.
 - Never invent a date. If the document has no expiry or deadline, leave expiry_date empty.
 - Use the vehicle registration number (e.g. TN 18 AB 1234) as subject for vehicle documents.`;
 
