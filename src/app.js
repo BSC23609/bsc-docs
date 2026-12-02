@@ -10,7 +10,7 @@ const { q, ensureDb } = require('./db');
 const { CATEGORIES, guessCategory } = require('./categories');
 const { readDocument } = require('./ai');
 
-const BUILD = 'D07';
+const BUILD = 'D08';
 const COOKIE = 'bscdocs';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
@@ -248,6 +248,18 @@ app.put('/api/docs/:id', requireUser, requireAdmin, wrap(async (req, res) => {
     [...keys.map((k) => sets[k]), id]);
   if (oldToDelete) await withTimeout(del(oldToDelete), 8000, 'Storage').catch((e) => console.warn('[blob] old file delete failed', e.message));
   res.json({ ok: true });
+}));
+
+// Delete many at once (Select all → Delete selected)
+app.post('/api/docs/delete-many', requireUser, requireAdmin, wrap(async (req, res) => {
+  const ids = Array.isArray(req.body && req.body.ids) ? req.body.ids.map(Number).filter(Number.isInteger).slice(0, 1000) : [];
+  if (!ids.length) return res.status(400).json({ error: 'No documents selected' });
+  const { rows } = await q('DELETE FROM documents WHERE id = ANY($1::int[]) RETURNING blob_url', [ids]);
+  const urls = rows.map((r) => r.blob_url);
+  for (let i = 0; i < urls.length; i += 100) { // remove the files from storage in batches
+    await withTimeout(del(urls.slice(i, i + 100)), 15000, 'Storage').catch((e) => console.warn('[blob] bulk delete failed', e.message));
+  }
+  res.json({ ok: true, deleted: rows.length });
 }));
 
 app.delete('/api/docs/:id', requireUser, requireAdmin, wrap(async (req, res) => {

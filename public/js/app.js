@@ -5,7 +5,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const state = { user: null, categories: [], docs: [], aiEnabled: false, cat: '', search: '', vis: '', status: '' };
+const state = { user: null, categories: [], docs: [], aiEnabled: false, cat: '', search: '', vis: '', status: '', selected: new Set() };
 const isAdmin = () => state.user?.role === 'admin';
 const isMgmt = () => ['admin', 'management'].includes(state.user?.role);
 const ROLE_LABEL = { admin: 'Admin', management: 'Management', staff: 'Staff' };
@@ -228,8 +228,9 @@ function filteredDocs() {
 function docCard(d) {
   const img = d.content_type?.startsWith('image');
   const extra = (d.other_deadlines || []).map((o) => `${esc(o.label)}: ${fmtDate(o.date)}`).join(' · ');
-  return `<div class="doc ${d.archived ? 'archived' : ''}">
-    <div class="ficon ${img ? 'img' : ''}">${img ? 'IMG' : 'PDF'}</div>
+  return `<div class="doc ${d.archived ? 'archived' : ''} ${state.selected.has(d.id) ? 'sel' : ''}">
+    <div class="doc-side">${isAdmin() ? `<input type="checkbox" class="doc-sel" data-sel="${d.id}" ${state.selected.has(d.id) ? 'checked' : ''} aria-label="Select">` : ''}
+    <div class="ficon ${img ? 'img' : ''}">${img ? 'IMG' : 'PDF'}</div></div>
     <div class="doc-main">
       <h4>${esc(d.title)}</h4>
       <div class="badges">
@@ -280,6 +281,7 @@ function renderDocs() {
     el.innerHTML = `<div class="empty"><h3>No documents yet</h3>${isAdmin() ? 'Use <b>+ Upload document</b>. The file is read automatically and its expiry date is filled in for you.' : 'Documents will appear here once the administrator uploads them.'}</div>`;
     return;
   }
+  updateSelBar(list);
   if (!list.length) { el.innerHTML = '<div class="empty"><h3>No matches</h3>Try a different search, status or category.</div>'; return; }
   if (state.cat || state.search) { el.innerHTML = `<div class="doc-grid">${list.map(docCard).join('')}</div>`; }
   else {
@@ -293,6 +295,61 @@ $('#docSearch').addEventListener('input', (e) => { state.search = e.target.value
 $('#docVisFilter').addEventListener('change', (e) => { state.vis = e.target.value; renderDocs(); });
 $('#docStatusFilter').addEventListener('change', (e) => { state.status = e.target.value; renderDocs(); });
 $('#addDocBtn').addEventListener('click', () => docModal());
+
+// ---------------- select / delete many ----------------
+function updateSelBar(list = filteredDocs()) {
+  // drop selections that are no longer visible (filter changed or deleted)
+  const shown = new Set(list.map((d) => d.id));
+  [...state.selected].forEach((id) => { if (!shown.has(id)) state.selected.delete(id); });
+  const n = state.selected.size;
+  $('#selBar').classList.toggle('hidden', !isAdmin() || !list.length);
+  $('#selAll').checked = n > 0 && n === list.length;
+  $('#selAll').indeterminate = n > 0 && n < list.length;
+  $('#selAllLabel').textContent = `Select all shown (${list.length})`;
+  $('#selCount').textContent = n ? `${n} selected` : '';
+  $('#selDelete').disabled = !n; $('#selCheck').disabled = !n;
+  $('#selDelete').textContent = n ? `Delete selected (${n})` : 'Delete selected';
+  $('#selCheck').textContent = n ? `✦ Check selected with AI (${n})` : '✦ Check selected with AI';
+}
+$('#docList').addEventListener('change', (e) => {
+  const id = e.target.dataset.sel; if (id === undefined) return;
+  e.target.checked ? state.selected.add(Number(id)) : state.selected.delete(Number(id));
+  e.target.closest('.doc').classList.toggle('sel', e.target.checked);
+  updateSelBar();
+});
+$('#selAll').addEventListener('change', (e) => {
+  state.selected = new Set(e.target.checked ? filteredDocs().map((d) => d.id) : []);
+  renderDocs();
+});
+$('#selDelete').addEventListener('click', async () => {
+  const ids = [...state.selected]; if (!ids.length) return;
+  const word = prompt(`Delete ${ids.length} document(s) permanently? The files cannot be recovered.\n\nType DELETE to confirm:`);
+  if (word === null) return;
+  if (word.trim().toUpperCase() !== 'DELETE') return toast('Not deleted: you must type DELETE', true);
+  const btn = $('#selDelete'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Deleting…';
+  try {
+    const r = await api('/api/docs/delete-many', { method: 'POST', body: { ids } });
+    state.selected.clear(); await refresh(); toast(`${r.deleted} document(s) deleted`);
+  } catch (err) { toast(err.message, true); updateSelBar(); }
+});
+$('#selCheck').addEventListener('click', async () => {
+  const ids = [...state.selected]; if (!ids.length) return;
+  const btn = $('#selCheck'); $('#selDelete').disabled = true; btn.disabled = true;
+  let done = 0, ok = 0, failed = 0, lastErr = '';
+  const queue = [...ids];
+  const tick = () => { btn.innerHTML = `<span class="spin"></span>Reading ${done} / ${ids.length}…`; };
+  tick();
+  await Promise.all([0, 1, 2].map(async () => {
+    while (queue.length) {
+      const id = queue.shift();
+      try { const r = await api(`/api/docs/${id}/reread`, { method: 'POST', body: { save: true } }); r.ok ? ok++ : (failed++, lastErr = r.error); }
+      catch (err) { failed++; lastErr = err.message; }
+      done++; tick();
+    }
+  }));
+  state.selected.clear(); await refresh();
+  toast(`${ok} document(s) read by AI${failed ? `, ${failed} failed (${lastErr})` : ''}`, !!failed && !ok);
+});
 
 function bindDocActions(root) {
   root.addEventListener('click', async (e) => {

@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/css/app.css?v=D07">
+<link rel="stylesheet" href="/css/app.css?v=D08">
 </head>
 <body>
 
@@ -84,6 +84,12 @@
         </select>
       </div>
       <div class="chips" id="catChips"></div>
+      <div class="selbar admin-only" id="selBar">
+        <label class="check"><input type="checkbox" id="selAll"> <span id="selAllLabel">Select all</span></label>
+        <span class="muted small" id="selCount"></span>
+        <button class="btn sm ai-btn" type="button" id="selCheck" disabled>✦ Check selected with AI</button>
+        <button class="btn sm danger" type="button" id="selDelete" disabled>Delete selected</button>
+      </div>
       <div id="docList"></div>
     </section>
 
@@ -116,6 +122,6 @@
 </div>
 <div class="toast hidden" id="toast"></div>
 
-<script type="module" src="/js/app.js?v=D07"></script>
+<script type="module" src="/js/app.js?v=D08"></script>
 </body>
 </html>
