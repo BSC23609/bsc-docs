@@ -277,11 +277,11 @@ function renderDocs() {
 
   const list = filteredDocs();
   const el = $('#docList');
+  updateSelBar(list);
   if (!state.docs.length) {
     el.innerHTML = `<div class="empty"><h3>No documents yet</h3>${isAdmin() ? 'Use <b>+ Upload document</b>. The file is read automatically and its expiry date is filled in for you.' : 'Documents will appear here once the administrator uploads them.'}</div>`;
     return;
   }
-  updateSelBar(list);
   if (!list.length) { el.innerHTML = '<div class="empty"><h3>No matches</h3>Try a different search, status or category.</div>'; return; }
   if (state.cat || state.search) { el.innerHTML = `<div class="doc-grid">${list.map(docCard).join('')}</div>`; }
   else {
@@ -330,7 +330,8 @@ $('#selDelete').addEventListener('click', async () => {
   try {
     const r = await api('/api/docs/delete-many', { method: 'POST', body: { ids } });
     state.selected.clear(); await refresh(); toast(`${r.deleted} document(s) deleted`);
-  } catch (err) { toast(err.message, true); updateSelBar(); }
+  } catch (err) { toast(err.message, true); }
+  finally { updateSelBar(); }
 });
 $('#selCheck').addEventListener('click', async () => {
   const ids = [...state.selected]; if (!ids.length) return;
