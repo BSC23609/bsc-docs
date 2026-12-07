@@ -57,6 +57,10 @@ ALTER TABLE documents ADD COLUMN IF NOT EXISTS archived        BOOLEAN NOT NULL 
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS ai_status       TEXT;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS ai_error        TEXT;
 CREATE INDEX IF NOT EXISTS documents_expiry_idx ON documents(expiry_date);
+-- "Only selected people": visibility='restricted' + the user ids allowed to see it (no role overrides this)
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS allowed_users   INTEGER[] NOT NULL DEFAULT '{}';
+ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_visibility_check;
+ALTER TABLE documents ADD CONSTRAINT documents_visibility_check CHECK (visibility IN ('all','management','restricted'));
 ALTER TABLE users ALTER COLUMN email DROP NOT NULL;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS emp_code     TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS phone        TEXT;

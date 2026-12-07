@@ -10,6 +10,41 @@ const isAdmin = () => state.user?.role === 'admin';
 const isMgmt = () => ['admin', 'management'].includes(state.user?.role);
 const ROLE_LABEL = { admin: 'Admin', management: 'Management', staff: 'Staff' };
 
+// ---------------- visibility helpers ----------------
+function visBadge(d) {
+  if (d.visibility === 'restricted') return `<span class="badge lock" title="Only these people can see this document">🔒 Only: ${esc(d.allowed_names || 'selected people')}</span>`;
+  if (d.visibility === 'management') return '<span class="badge mgmt">Management only</span>';
+  return '';
+}
+const VIS_OPTIONS = (v) => `
+  <option value="all" ${v === 'all' || !v ? 'selected' : ''}>All staff</option>
+  <option value="management" ${v === 'management' ? 'selected' : ''}>Management only</option>
+  <option value="restricted" ${v === 'restricted' ? 'selected' : ''}>Only selected people…</option>`;
+let peopleCache = null;
+async function loadPeople() {
+  if (!peopleCache) peopleCache = (await api('/api/users')).users.filter((u) => u.active);
+  return peopleCache;
+}
+// Checkbox list of people, shown when "Only selected people…" is chosen
+async function mountPeoplePicker(box, selected = []) {
+  const sel = new Set((selected || []).map(Number));
+  const people = await loadPeople();
+  box.innerHTML = `<div class="picker-h">Only these people can open, see or find this document. Nobody else, including other admins.</div>
+    <div class="picker">${people.map((p) => `<label class="check"><input type="checkbox" value="${p.id}" ${sel.has(p.id) ? 'checked' : ''}>
+      <span>${esc(p.name)}${p.id === state.user.id ? ' <span class="muted">(you)</span>' : ''} <span class="muted small">${esc([p.emp_code, p.designation].filter(Boolean).join(' · '))}</span></span></label>`).join('')}</div>
+    <div class="picker-warn small hidden">You are not ticked: after saving you will not be able to see this document.</div>`;
+  const warn = () => $('.picker-warn', box).classList.toggle('hidden', pickedPeople(box).includes(state.user.id));
+  box.addEventListener('change', warn); warn();
+}
+const pickedPeople = (box) => $$('input[type=checkbox]:checked', box).map((i) => Number(i.value));
+function bindVisSelect(select, box, selected) {
+  const sync = async () => {
+    box.classList.toggle('hidden', select.value !== 'restricted');
+    if (select.value === 'restricted' && !box.dataset.ready) { box.dataset.ready = '1'; await mountPeoplePicker(box, selected); }
+  };
+  select.addEventListener('change', sync); sync();
+}
+
 // ---------------- api ----------------
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -177,7 +212,7 @@ function alertRow(i) {
     `${esc(i.label)}: <b>${fmtDate(i.date)}</b>`,
     d.reference_no ? `Ref ${esc(d.reference_no)}` : '',
     d.issuer ? esc(d.issuer) : '',
-    d.visibility === 'management' ? '<span class="badge mgmt">Management only</span>' : '',
+    visBadge(d),
   ].filter(Boolean).join(' · ');
   return `<div class="alert ${i.status}">
     <div class="alert-days"><b>${i.days < 0 ? -i.days : i.days}</b><span>${i.days < 0 ? 'days over' : i.days === 1 ? 'day left' : 'days left'}</span></div>
@@ -242,7 +277,7 @@ function docCard(d) {
       <h4>${esc(d.title)}</h4>
       <div class="badges">
         ${deadlineBadge(d)}
-        ${d.visibility === 'management' ? '<span class="badge mgmt">Management only</span>' : ''}
+        ${visBadge(d)}
       </div>
       <div class="kv">
         ${d.doc_type ? `<span><i>Type</i>${esc(d.doc_type)}</span>` : ''}
@@ -317,7 +352,31 @@ function updateSelBar(list = filteredDocs()) {
   $('#selDelete').disabled = !n; $('#selCheck').disabled = !n;
   $('#selDelete').textContent = n ? `Delete selected (${n})` : 'Delete selected';
   $('#selCheck').textContent = n ? `✦ Check selected with AI (${n})` : '✦ Check selected with AI';
+  $('#selVis').disabled = !n;
+  $('#selVis').textContent = n ? `🔒 Change who can see (${n})` : '🔒 Change who can see';
 }
+$('#selVis').addEventListener('click', () => {
+  const ids = [...state.selected]; if (!ids.length) return;
+  const body = openModal(`Who can see ${ids.length} document(s)`, `
+    <label>Who can see these<select id="svVis">${VIS_OPTIONS('restricted')}</select></label>
+    <div class="people-box hidden" id="svPeople"></div>
+    <div class="form-error" id="svErr"></div>
+    <div class="modal-foot"><button type="button" class="btn" id="svCancel">Cancel</button><button type="button" class="btn primary" id="svSave">Apply to ${ids.length} document(s)</button></div>`);
+  bindVisSelect($('#svVis', body), $('#svPeople', body), []);
+  $('#svCancel', body).onclick = closeModal;
+  $('#svSave', body).onclick = async () => {
+    const visibility = $('#svVis', body).value;
+    const allowed_users = visibility === 'restricted' ? pickedPeople($('#svPeople', body)) : [];
+    if (visibility === 'restricted' && !allowed_users.length) { $('#svErr', body).textContent = 'Tick at least one person'; return; }
+    if (visibility === 'restricted' && !allowed_users.includes(state.user.id)
+      && !confirm(`You are not ticked. After this, these ${ids.length} document(s) will disappear from your view. Continue?`)) return;
+    const btn = $('#svSave', body); btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      const r = await api('/api/docs/set-visibility', { method: 'POST', body: { ids, visibility, allowed_users } });
+      state.selected.clear(); closeModal(); await refresh(); toast(`${r.updated} document(s) updated`);
+    } catch (err) { $('#svErr', body).textContent = err.message; btn.disabled = false; btn.textContent = 'Apply'; }
+  };
+});
 $('#docList').addEventListener('change', (e) => {
   const id = e.target.dataset.sel; if (id === undefined) return;
   e.target.checked ? state.selected.add(Number(id)) : state.selected.delete(Number(id));
@@ -425,9 +484,8 @@ function docModal(doc, opts = {}) {
       <label>Title<input name="title" required maxlength="200" value="${esc(doc?.title)}"></label>
       <div class="grid2">
         <label>Category<select name="category"><option value="">Auto-detect from document</option>${state.categories.map((c) => `<option ${doc?.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
-        <label>Who can see it<select name="visibility">
-          <option value="all" ${doc?.visibility !== 'management' ? 'selected' : ''}>All staff</option>
-          <option value="management" ${doc?.visibility === 'management' ? 'selected' : ''}>Management only</option></select></label>
+        <label>Who can see it<select name="visibility">${VIS_OPTIONS(doc?.visibility)}</select></label>
+        <div class="people-box hidden" id="peopleBox"></div>
         <label>Document type<input name="doc_type" maxlength="80" placeholder="e.g. Vehicle Insurance" value="${esc(doc?.doc_type)}"></label>
         <label>For (vehicle no. / asset / party)<input name="subject" maxlength="120" placeholder="e.g. TN 18 AB 1234" value="${esc(doc?.subject)}"></label>
         <label>Reference / policy no.<input name="reference_no" maxlength="120" value="${esc(doc?.reference_no)}"></label>
@@ -452,6 +510,7 @@ function docModal(doc, opts = {}) {
     </form>`, true);
 
   const form = $('#docForm', body);
+  bindVisSelect(form.elements.visibility, $('#peopleBox', body), doc?.allowed_users);
   const otherRow = (o = {}) => `<div class="repeat-row two" style="grid-template-columns:1fr 170px auto"><input data-k="label" placeholder="What (e.g. PUC expiry)" value="${esc(o.label)}"><input type="date" data-k="date" value="${isoDate(o.date)}"><button type="button" class="btn sm danger" data-rm>✕</button></div>`;
   const setOthers = (list) => { $('#others', body).innerHTML = (list || []).map(otherRow).join(''); };
   setOthers(doc?.other_deadlines);
@@ -536,6 +595,10 @@ function docModal(doc, opts = {}) {
     meta.other_deadlines = $$('#others .repeat-row', body).map((row) => ({ label: $('[data-k=label]', row).value.trim(), date: $('[data-k=date]', row).value })).filter((o) => o.label && o.date);
     meta.ai_status = ai.status || 'manual';
     meta.ai_error = ai.error || '';
+    if (meta.visibility === 'restricted') {
+      meta.allowed_users = pickedPeople($('#peopleBox', body));
+      if (!meta.allowed_users.length) { $('#docErr', body).textContent = 'Tick at least one person who can see this document'; return; }
+    }
     if (uploaded) Object.assign(meta, uploaded);
     saveBtn.disabled = true; saveBtn.textContent = 'Saving…';
     try {
@@ -572,16 +635,18 @@ function bulkModal(files) {
   };
   const body = openModal(`Bulk upload (${files.length} files)`, `
     <div class="bulk-top">
-      <label>Who can see these<select id="bVis"><option value="all">All staff</option><option value="management">Management only</option></select></label>
+      <label>Who can see these<select id="bVis">${VIS_OPTIONS('all')}</select></label>
       <label>Remind me<select id="bRemind">${REMIND.map((d) => `<option value="${d}" ${d === 30 ? 'selected' : ''}>${d} days before</option>`).join('')}</select></label>
       <div class="bulk-prog" id="bProg"></div>
     </div>
+    <div class="people-box hidden" id="bPeople"></div>
     <div class="table-wrap"><table class="table bulk"><thead><tr><th>File</th><th>Title</th><th>Category</th><th>For (vehicle / asset)</th><th>Valid till</th><th>Status</th><th></th></tr></thead>
       <tbody id="bRows"></tbody></table></div>
     <p class="muted small">AI fills in each row once the file is read. Check the titles and valid-till dates, then click Save all. Rows marked "Check details" could not be read automatically, so fill them in by hand.</p>
     <div class="form-error" id="bErr"></div>
     <div class="modal-foot"><button type="button" class="btn" id="bCancel">Close</button><button type="button" class="btn primary" id="bSave" disabled>Save all</button></div>`, true);
   $('.modal').classList.add('xwide');
+  bindVisSelect($('#bVis', body), $('#bPeople', body), []);
 
   const rowHtml = (r) => `<tr data-row="${r.id}" class="${['saved'].includes(r.status) ? 'done' : ''}">
     <td class="fname" title="${esc(r.file.name)}">${esc(r.file.name)}<div class="muted small">${fmtSize(r.file.size)}${r.extracted?.doc_type ? ' · ' + esc(r.extracted.doc_type) : ''}</div></td>
@@ -665,13 +730,15 @@ function bulkModal(files) {
   $('#bSave', body).onclick = async () => {
     $('#bErr', body).textContent = '';
     const vis = $('#bVis', body).value, remind = $('#bRemind', body).value;
+    const allowed = vis === 'restricted' ? pickedPeople($('#bPeople', body)) : [];
+    if (vis === 'restricted' && !allowed.length) { $('#bErr', body).textContent = 'Tick at least one person who can see these documents'; return; }
     for (const r of rows.filter((x) => ['ready', 'manual', 'error'].includes(x.status) && x.pathname)) {
       if (!r.meta.title.trim()) { r.status = 'error'; r.error = 'Title is required'; redrawRow(r); continue; }
       r.status = 'saving'; r.error = null; redrawRow(r);
       const x = r.extracted || {};
       try {
         await api('/api/docs', { method: 'POST', body: {
-          pathname: r.pathname, file_name: r.file.name, visibility: vis, remind_days: remind,
+          pathname: r.pathname, file_name: r.file.name, visibility: vis, allowed_users: allowed, remind_days: remind,
           title: r.meta.title, category: r.meta.category, subject: r.meta.subject, expiry_date: r.meta.expiry_date,
           doc_type: r.meta.doc_type, reference_no: r.meta.reference_no, issuer: r.meta.issuer, issue_date: r.meta.issue_date,
           deadline_label: r.meta.deadline_label, other_deadlines: x.other_deadlines || [], summary: r.meta.summary,

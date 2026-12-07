@@ -10,7 +10,7 @@ const { q, ensureDb } = require('./db');
 const { CATEGORIES, guessCategory } = require('./categories');
 const { readDocument } = require('./ai');
 
-const BUILD = 'D13';
+const BUILD = 'D14';
 const COOKIE = 'bscdocs';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
@@ -71,11 +71,19 @@ const requireUser = wrap(async (req, res, next) => {
 const requireAdmin = (req, res, next) =>
   req.user && req.user.role === 'admin' ? next() : res.status(403).json({ error: 'Admins only' });
 
+// Who may see a document. 'restricted' = only the listed people — not even admins outside the list.
+function canSeeDoc(d, user) {
+  if (d.visibility === 'restricted') return (d.allowed_users || []).map(Number).includes(Number(user.id));
+  if (d.visibility === 'management') return canSeeManagement(user);
+  return true;
+}
+// Same rule in SQL ($1 = can see management docs, $2 = user id)
+const VISIBLE_SQL = `(d.visibility='all' OR (d.visibility='management' AND $1) OR (d.visibility='restricted' AND $2 = ANY(d.allowed_users)))`;
+
 async function visibleDoc(id, user) {
   const { rows } = await q('SELECT * FROM documents WHERE id=$1', [id]);
   const d = rows[0];
-  if (!d) return null;
-  if (d.visibility === 'management' && !canSeeManagement(user)) return null; // 404, don't reveal it exists
+  if (!d || !canSeeDoc(d, user)) return null; // 404, don't reveal it exists
   return d;
 }
 
@@ -119,15 +127,15 @@ app.post('/api/me/password', requireUser, wrap(async (req, res) => {
 const DOC_COLS = `d.id, d.title, d.description, d.category, d.visibility, d.file_name, d.content_type,
   d.size_bytes, d.doc_date, d.expiry_date, d.featured, d.created_at, d.updated_at, u.name AS uploaded_by_name,
   d.doc_type, d.subject, d.reference_no, d.issuer, d.issue_date, d.deadline_label, d.other_deadlines, d.summary,
-  d.remind_days, d.archived, d.ai_status, d.ai_error`;
+  d.remind_days, d.archived, d.ai_status, d.ai_error, d.allowed_users,
+  (SELECT string_agg(x.name, ', ' ORDER BY x.name) FROM users x WHERE x.id = ANY(d.allowed_users)) AS allowed_names`;
 
 app.get('/api/docs', requireUser, wrap(async (req, res) => {
-  const mgmt = canSeeManagement(req.user);
   const { rows } = await q(
     `SELECT ${DOC_COLS} FROM documents d LEFT JOIN users u ON u.id=d.uploaded_by
-     WHERE ($1 OR d.visibility='all')
+     WHERE ${VISIBLE_SQL}
      ORDER BY d.archived, d.category, d.expiry_date NULLS LAST, d.id DESC`,
-    [mgmt]
+    [canSeeManagement(req.user), req.user.id]
   );
   res.json({ docs: rows });
 }));
@@ -169,9 +177,13 @@ function readMeta(body) {
     .map((d) => ({ label: clean(d && d.label, 60), date: dateOrNull(d && d.date) }))
     .filter((d) => d.label && d.date).slice(0, 5) : [];
   const remind = Number.parseInt(body.remind_days, 10);
+  const visibility = ['management', 'restricted'].includes(body.visibility) ? body.visibility : 'all';
+  const allowed = visibility === 'restricted' && Array.isArray(body.allowed_users)
+    ? [...new Set(body.allowed_users.map(Number).filter(Number.isInteger))].slice(0, 200) : [];
+  if (visibility === 'restricted' && !allowed.length) throw Object.assign(new Error('Pick at least one person who can see this document'), { status: 400 });
   return {
-    title, category,
-    visibility: body.visibility === 'management' ? 'management' : 'all',
+    title, category, visibility,
+    allowed_users: allowed,
     description: clean(body.description, 2000) || null,
     doc_date: dateOrNull(body.doc_date),
     expiry_date: dateOrNull(body.expiry_date),
@@ -190,7 +202,7 @@ function readMeta(body) {
     ai_error: clean(body.ai_error, 300) || null,
   };
 }
-const META_FIELDS = ['title', 'description', 'category', 'visibility', 'doc_date', 'expiry_date', 'featured', 'doc_type', 'subject',
+const META_FIELDS = ['title', 'description', 'category', 'visibility', 'allowed_users', 'doc_date', 'expiry_date', 'featured', 'doc_type', 'subject',
   'reference_no', 'issuer', 'issue_date', 'deadline_label', 'other_deadlines', 'summary', 'remind_days', 'archived', 'ai_status', 'ai_error'];
 
 // AI read: download the private file and let Claude extract type, numbers and deadline dates
@@ -210,8 +222,7 @@ app.post('/api/analyze', requireUser, requireAdmin, wrap(async (req, res) => {
 // Re-read a saved document. With { save: true } the extracted details are written straight to the record.
 app.post('/api/docs/:id/reread', requireUser, requireAdmin, wrap(async (req, res) => {
   const id = Number(req.params.id);
-  const { rows } = await q('SELECT * FROM documents WHERE id=$1', [id]);
-  const d = rows[0];
+  const d = await visibleDoc(id, req.user);
   if (!d) return res.status(404).json({ error: 'Document not found' });
   let x;
   try { x = await aiRead(d.blob_pathname, d.content_type); }
@@ -243,8 +254,7 @@ app.post('/api/docs', requireUser, requireAdmin, wrap(async (req, res) => {
 
 app.put('/api/docs/:id', requireUser, requireAdmin, wrap(async (req, res) => {
   const id = Number(req.params.id);
-  const { rows } = await q('SELECT * FROM documents WHERE id=$1', [id]);
-  const d = rows[0];
+  const d = await visibleDoc(id, req.user);
   if (!d) return res.status(404).json({ error: 'Document not found' });
   const m = readMeta(req.body || {});
   let file = { file_name: d.file_name, blob_pathname: d.blob_pathname, blob_url: d.blob_url, content_type: d.content_type, size_bytes: d.size_bytes };
@@ -262,11 +272,27 @@ app.put('/api/docs/:id', requireUser, requireAdmin, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// Change who can see many documents at once (Select → 🔒 Change who can see)
+app.post('/api/docs/set-visibility', requireUser, requireAdmin, wrap(async (req, res) => {
+  const ids = Array.isArray(req.body && req.body.ids) ? req.body.ids.map(Number).filter(Number.isInteger).slice(0, 1000) : [];
+  if (!ids.length) return res.status(400).json({ error: 'No documents selected' });
+  const visibility = ['all', 'management', 'restricted'].includes(req.body.visibility) ? req.body.visibility : null;
+  if (!visibility) return res.status(400).json({ error: 'Choose who can see the documents' });
+  const allowed = visibility === 'restricted' && Array.isArray(req.body.allowed_users)
+    ? [...new Set(req.body.allowed_users.map(Number).filter(Number.isInteger))].slice(0, 200) : [];
+  if (visibility === 'restricted' && !allowed.length) return res.status(400).json({ error: 'Pick at least one person' });
+  const { rowCount } = await q(
+    `UPDATE documents d SET visibility=$4, allowed_users=$5, updated_at=now() WHERE d.id = ANY($3::int[]) AND ${VISIBLE_SQL}`,
+    [canSeeManagement(req.user), req.user.id, ids, visibility, allowed]);
+  res.json({ ok: true, updated: rowCount });
+}));
+
 // Delete many at once (Select all → Delete selected)
 app.post('/api/docs/delete-many', requireUser, requireAdmin, wrap(async (req, res) => {
   const ids = Array.isArray(req.body && req.body.ids) ? req.body.ids.map(Number).filter(Number.isInteger).slice(0, 1000) : [];
   if (!ids.length) return res.status(400).json({ error: 'No documents selected' });
-  const { rows } = await q('DELETE FROM documents WHERE id = ANY($1::int[]) RETURNING blob_url', [ids]);
+  const { rows } = await q(`DELETE FROM documents d WHERE d.id = ANY($3::int[]) AND ${VISIBLE_SQL} RETURNING d.blob_url`,
+    [canSeeManagement(req.user), req.user.id, ids]);
   const urls = rows.map((r) => r.blob_url);
   const batches = [];
   for (let i = 0; i < urls.length; i += 100) batches.push(urls.slice(i, i + 100)); // remove the files from storage in parallel batches
@@ -275,7 +301,8 @@ app.post('/api/docs/delete-many', requireUser, requireAdmin, wrap(async (req, re
 }));
 
 app.delete('/api/docs/:id', requireUser, requireAdmin, wrap(async (req, res) => {
-  const { rows } = await q('DELETE FROM documents WHERE id=$1 RETURNING blob_url', [Number(req.params.id)]);
+  const { rows } = await q(`DELETE FROM documents d WHERE d.id=$3 AND ${VISIBLE_SQL} RETURNING d.blob_url`,
+    [canSeeManagement(req.user), req.user.id, Number(req.params.id)]);
   if (!rows[0]) return res.status(404).json({ error: 'Document not found' });
   await withTimeout(del(rows[0].blob_url), 8000, 'Storage').catch((e) => console.warn('[blob] delete failed', e.message));
   res.json({ ok: true });
@@ -309,6 +336,7 @@ app.get('/api/docs/:id/file', requireUser, wrap(async (req, res) => {
 }));
 
 app.get('/api/docs/:id/activity', requireUser, requireAdmin, wrap(async (req, res) => {
+  if (!(await visibleDoc(Number(req.params.id), req.user))) return res.status(404).json({ error: 'Document not found' });
   const { rows } = await q(
     `SELECT a.action, a.at, u.name, u.email FROM access_log a LEFT JOIN users u ON u.id=a.user_id
      WHERE a.document_id=$1 ORDER BY a.at DESC LIMIT 100`, [Number(req.params.id)]);
@@ -431,7 +459,8 @@ app.get('/api/diag', requireUser, requireAdmin, wrap(async (req, res) => {
     } catch (e) { c.ai_call = 'FAILED: ' + e.message; }
   }
   c.blob_token = process.env.BLOB_READ_WRITE_TOKEN ? 'set' : 'MISSING';
-  const { rows } = await q('SELECT id, title, blob_pathname, content_type, ai_status, ai_error FROM documents ORDER BY id DESC LIMIT 1');
+  const { rows } = await q(`SELECT d.id, d.title, d.blob_pathname, d.content_type, d.ai_status, d.ai_error FROM documents d
+    WHERE ${VISIBLE_SQL} ORDER BY d.id DESC LIMIT 1`, [canSeeManagement(req.user), req.user.id]);
   if (rows[0]) {
     c.last_document = `#${rows[0].id} ${rows[0].title} (ai_status: ${rows[0].ai_status || '-'}${rows[0].ai_error ? ', error: ' + rows[0].ai_error : ''})`;
     try {
