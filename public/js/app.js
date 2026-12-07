@@ -726,7 +726,7 @@ const loginLine = (u, pw) => `${u.name}\nLogin: ${u.emp_code || u.phone || u.ema
 function showPasswords(title, list) {
   const text = list.map((r) => loginLine(r, r.password)).join('\n\n');
   const body = openModal(title, `
-    <p class="info">Share these with each person. <b>This is the only time the passwords are shown.</b> They will be asked to set their own password at first sign-in.</p>
+    <p class="info">Share the sign-in details with each person. Everyone starts with the common temporary password and must set their own password at first sign-in.</p>
     <div class="table-wrap"><table class="table"><tr><th>Name</th><th>Sign in with</th><th>Temporary password</th></tr>
     ${list.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.emp_code || r.phone || r.email || '')}${r.emp_code && r.phone ? `<div class="muted small">or ${esc(r.phone)}</div>` : ''}</td><td><code class="pw">${esc(r.password)}</code></td></tr>`).join('')}
     </table></div>
@@ -751,7 +751,7 @@ function userModal(u) {
         ${editing ? `<label>Status<select name="active"><option value="1" ${u.active ? 'selected' : ''}>Active</option><option value="0" ${!u.active ? 'selected' : ''}>Disabled</option></select></label>` : ''}
       </div>
       <p class="muted small">${ROLE_HELP}. They can sign in with the employee code, mobile or email.</p>
-      ${editing ? '<label class="check"><input type="checkbox" name="reset_password"> Reset password (a new temporary password will be generated)</label>' : '<p class="muted small">A temporary password is generated and shown after saving.</p>'}
+      ${editing ? '<label class="check"><input type="checkbox" name="reset_password"> Reset password to the common temporary password</label>' : '<p class="muted small">The user starts with the common temporary password and sets their own at first sign-in.</p>'}
       <div class="form-error" id="userErr"></div>
       <div class="modal-foot"><button type="button" class="btn" id="cancelUser">Cancel</button><button class="btn primary" type="submit">${editing ? 'Save' : 'Add user'}</button></div>
     </form>`, true);

@@ -10,7 +10,7 @@ const { q, ensureDb } = require('./db');
 const { CATEGORIES, guessCategory } = require('./categories');
 const { readDocument } = require('./ai');
 
-const BUILD = 'D12';
+const BUILD = 'D13';
 const COOKIE = 'bscdocs';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
@@ -37,10 +37,10 @@ const withTimeout = (promise, ms, what) => Promise.race([
 ]);
 const digits = (v) => String(v || '').replace(/\D/g, '');
 const normPhone = (v) => { const d = digits(v); return d.length >= 10 ? d.slice(-10) : null; }; // stored as last 10 digits
-const genPassword = () => { // easy to read out: no 0/O/1/l
-  const a = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
-  return Array.from(require('crypto').randomBytes(10), (b) => a[b % a.length]).join('');
-};
+// Common temporary password for new users and resets (can be changed with DEFAULT_PASSWORD in Vercel).
+// Users must replace it with their own password at first sign-in.
+const DEFAULT_PASSWORD = process.env.DEFAULT_PASSWORD || 'Bsc@123';
+const genPassword = () => DEFAULT_PASSWORD;
 const USER_COLS = 'id, name, email, emp_code, phone, designation, department, role, active, must_change, created_at, last_login';
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'file';
 
@@ -108,6 +108,7 @@ app.get('/api/me', requireUser, (req, res) => res.json({ user: req.user, build: 
 app.post('/api/me/password', requireUser, wrap(async (req, res) => {
   const { current, next: nextPw } = req.body || {};
   if (typeof nextPw !== 'string' || nextPw.length < 8) return res.status(400).json({ error: 'New password must be at least 8 characters' });
+  if (nextPw === DEFAULT_PASSWORD) return res.status(400).json({ error: 'Choose your own password, not the common temporary one' });
   const { rows } = await q('SELECT password_hash FROM users WHERE id=$1', [req.user.id]);
   if (!(await bcrypt.compare(String(current || ''), rows[0].password_hash))) return res.status(400).json({ error: 'Current password is wrong' });
   await q('UPDATE users SET password_hash=$1, must_change=FALSE WHERE id=$2', [await bcrypt.hash(nextPw, 10), req.user.id]);
@@ -346,7 +347,7 @@ const dupMsg = (e) => {
 app.post('/api/users', requireUser, requireAdmin, wrap(async (req, res) => {
   const v = readUser(req.body || {});
   const password = typeof req.body.password === 'string' && req.body.password ? req.body.password : genPassword();
-  if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
+  if (password !== DEFAULT_PASSWORD && password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
   try {
     await q(`INSERT INTO users(name,email,emp_code,phone,designation,department,role,password_hash,must_change)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE)`,
@@ -394,7 +395,7 @@ app.put('/api/users/:id', requireUser, requireAdmin, wrap(async (req, res) => {
   if (req.body.reset_password) password = genPassword();
   else if (req.body.password) password = String(req.body.password);
   if (password) {
-    if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
+    if (password !== DEFAULT_PASSWORD && password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
     await q('UPDATE users SET password_hash=$1, must_change=TRUE WHERE id=$2', [await bcrypt.hash(password, 10), id]);
   }
   res.json({ ok: true, password });
