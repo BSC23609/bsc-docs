@@ -5,7 +5,8 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const state = { user: null, categories: [], docs: [], folders: [], folder: '', aiEnabled: false, cat: '', search: '', vis: '', status: '', selected: new Set() };
+let savedView = 'grid'; try { savedView = localStorage.getItem('bscdocs_view') || 'grid'; } catch {}
+const state = { view: savedView, user: null, categories: [], docs: [], folders: [], folder: '', aiEnabled: false, cat: '', search: '', vis: '', status: '', selected: new Set() };
 const isAdmin = () => state.user?.role === 'admin';
 const isMgmt = () => ['admin', 'management'].includes(state.user?.role);
 const ROLE_LABEL = { admin: 'Admin', management: 'Management', staff: 'Staff' };
@@ -349,7 +350,7 @@ function filteredDocs() {
 function docCard(d) {
   const img = d.content_type?.startsWith('image');
   const extra = (d.other_deadlines || []).map((o) => `${esc(o.label)}: ${fmtDate(o.date)}`).join(' · ');
-  return `<div class="doc ${d.archived ? 'archived' : ''} ${state.selected.has(d.id) ? 'sel' : ''}">
+  return `<div class="doc st-${docStatus(d)} ${d.archived ? 'archived' : ''} ${state.selected.has(d.id) ? 'sel' : ''}">
     <div class="doc-side">${isAdmin() ? `<input type="checkbox" class="doc-sel" data-sel="${d.id}" ${state.selected.has(d.id) ? 'checked' : ''} aria-label="Select">` : ''}
     <div class="ficon ${img ? 'img' : ''}">${img ? 'IMG' : 'PDF'}</div></div>
     <div class="doc-main">
@@ -379,17 +380,37 @@ function docCard(d) {
       <div class="doc-actions">
         <a class="btn sm primary" href="${fileUrl(d)}" target="_blank" rel="noopener">Open</a>
         <a class="btn sm" href="${fileUrl(d, true)}">Download</a>
-        ${isAdmin() ? `<button class="btn sm" data-edit="${d.id}">Edit</button>
-          <button class="btn sm ai-btn" data-check="${d.id}">✦ ${d.ai_status === 'done' ? 'Re-check' : 'Check with AI'}</button>
-          <button class="btn sm" data-activity="${d.id}">Activity</button>
-          <button class="btn sm danger" data-del="${d.id}">Delete</button>` : ''}
+        ${isAdmin() ? `<span class="act-sep"></span>
+          <button class="btn sm ghost" data-edit="${d.id}" title="Edit details">✎ Edit</button>
+          <button class="btn sm ghost ai-btn" data-check="${d.id}" title="Read this file with AI">✦ ${d.ai_status === 'done' ? 'Re-check' : 'AI check'}</button>
+          <button class="btn sm ghost" data-activity="${d.id}" title="Who opened it">◷ Activity</button>
+          <button class="btn sm ghost danger" data-del="${d.id}" title="Delete">🗑</button>` : ''}
       </div>
     </div>
   </div>`;
 }
 
+function docRow(d) {
+  const img = d.content_type?.startsWith('image');
+  const sub = [d.doc_type, d.subject, d.reference_no ? 'Ref ' + d.reference_no : ''].filter(Boolean).map(esc).join(' · ');
+  return `<tr class="drow st-${docStatus(d)} ${d.archived ? 'archived' : ''} ${state.selected.has(d.id) ? 'sel' : ''}">
+    ${isAdmin() ? `<td class="c-sel"><input type="checkbox" class="doc-sel" data-sel="${d.id}" ${state.selected.has(d.id) ? 'checked' : ''} aria-label="Select"></td>` : ''}
+    <td class="c-doc"><div class="dcell"><span class="ficon sm ${img ? 'img' : ''}">${img ? 'IMG' : 'PDF'}</span>
+      <div><a class="dtitle" href="${fileUrl(d)}" target="_blank" rel="noopener">${esc(d.title)}</a>${sub ? `<div class="dsub">${sub}</div>` : ''}</div></div></td>
+    <td class="c-cat">${esc(d.category)}${d.folder_id ? `<div class="dsub">📁 ${esc(folderName(d.folder_id))}</div>` : ''}</td>
+    <td class="c-valid">${deadlineBadge(d) || '<span class="muted small">-</span>'}</td>
+    <td class="c-vis">${visBadge(d) || '<span class="muted small">All staff</span>'}</td>
+    <td class="c-act"><a class="btn sm" href="${fileUrl(d, true)}" title="Download">⤓</a>
+      ${isAdmin() ? `<button class="btn sm ghost" data-edit="${d.id}" title="Edit">✎</button><button class="btn sm ghost ai-btn" data-check="${d.id}" title="Read with AI">✦</button>` : ''}</td>
+  </tr>`;
+}
+const docTable = (rows) => `<div class="table-wrap dtable"><table class="table"><thead><tr>
+  ${isAdmin() ? '<th class="c-sel"></th>' : ''}<th>Document</th><th>Category / folder</th><th>Valid till</th><th>Who can see</th><th></th></tr></thead>
+  <tbody>${rows.map(docRow).join('')}</tbody></table></div>`;
+
 function renderDocs() {
   renderFolderBar();
+  $$('#viewToggle [data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
   const counts = {};
   const pool = state.docs.filter((d) => (state.status === 'archived' || !d.archived)
     && (!state.folder || (state.folder === 'none' ? !d.folder_id : d.folder_id === state.folder)));
@@ -407,13 +428,21 @@ function renderDocs() {
     return;
   }
   if (!list.length) { el.innerHTML = '<div class="empty"><h3>No matches</h3>Try a different search, status or category.</div>'; return; }
-  if (state.cat || state.search) { el.innerHTML = `<div class="doc-grid">${list.map(docCard).join('')}</div>`; }
+  const group = (docs) => state.view === 'list' ? docTable(docs) : `<div class="doc-grid">${docs.map(docCard).join('')}</div>`;
+  if (state.cat || state.search) { el.innerHTML = group(list); }
   else {
-    el.innerHTML = state.categories.filter((c) => list.some((d) => d.category === c)).map((c) =>
-      `<div class="cat-title">${esc(c)}</div><div class="doc-grid">${list.filter((d) => d.category === c).map(docCard).join('')}</div>`).join('');
+    el.innerHTML = state.categories.filter((c) => list.some((d) => d.category === c)).map((c) => {
+      const docs = list.filter((d) => d.category === c);
+      return `<div class="cat-title">${esc(c)} <span class="cat-n">${docs.length}</span></div>${group(docs)}`;
+    }).join('');
   }
 }
 
+$('#viewToggle').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-view]'); if (!b) return;
+  state.view = b.dataset.view; try { localStorage.setItem('bscdocs_view', state.view); } catch {}
+  renderDocs();
+});
 $('#catChips').addEventListener('click', (e) => { const b = e.target.closest('[data-cat]'); if (!b) return; state.cat = b.dataset.cat; renderDocs(); });
 $('#docSearch').addEventListener('input', (e) => { state.search = e.target.value.trim(); renderDocs(); });
 $('#docVisFilter').addEventListener('change', (e) => { state.vis = e.target.value; renderDocs(); });
@@ -464,7 +493,7 @@ $('#selVis').addEventListener('click', () => {
 $('#docList').addEventListener('change', (e) => {
   const id = e.target.dataset.sel; if (id === undefined) return;
   e.target.checked ? state.selected.add(Number(id)) : state.selected.delete(Number(id));
-  e.target.closest('.doc').classList.toggle('sel', e.target.checked);
+  e.target.closest('.doc, .drow').classList.toggle('sel', e.target.checked);
   updateSelBar();
 });
 $('#selAll').addEventListener('change', (e) => {

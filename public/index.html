@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/css/app.css?v=D16">
+<link rel="stylesheet" href="/css/app.css?v=D17">
 </head>
 <body>
 
@@ -68,7 +68,7 @@
         <div class="admin-only" style="display:flex;gap:8px"><button class="btn" type="button" id="addFolderBtn">📁 Upload folder</button><button class="btn primary" type="button" id="addDocBtn">+ Upload document</button></div>
       </div>
       <div class="toolbar">
-        <input type="search" id="docSearch" placeholder="Search title, description or file name…">
+        <div class="search"><input type="search" id="docSearch" placeholder="Search title, vehicle no., reference, issuer…"></div>
         <select id="docStatusFilter">
           <option value="">All statuses</option>
           <option value="expired">Expired</option>
@@ -77,6 +77,9 @@
           <option value="none">No expiry</option>
           <option value="archived">Archived</option>
         </select>
+        <div class="viewtoggle" id="viewToggle" role="group" aria-label="View">
+          <button type="button" data-view="grid" title="Card view">▦ Cards</button><button type="button" data-view="list" title="List view">☰ List</button>
+        </div>
         <select id="docVisFilter" class="mgmt-only">
           <option value="">All visibility</option>
           <option value="all">All staff</option>
@@ -126,6 +129,6 @@
 </div>
 <div class="toast hidden" id="toast"></div>
 
-<script type="module" src="/js/app.js?v=D16"></script>
+<script type="module" src="/js/app.js?v=D17"></script>
 </body>
 </html>
