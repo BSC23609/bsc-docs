@@ -776,7 +776,9 @@ function parseUserRows(text) {
   const out = [];
   text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).forEach((line) => {
     let cells = line.includes('\t') ? line.split('\t') : line.split(/\s{2,}/);
-    cells = cells.map((c) => c.trim()).filter((c, i) => c || i > 0);
+    cells = cells.flatMap((c) => c.split(/\s{2,}/)).map((c) => c.trim()).filter((c, i) => c || i > 0);
+    const emailIdx = cells.findIndex((c) => /\S+@\S+\.\S+/.test(c));
+    const email = emailIdx >= 0 ? cells.splice(emailIdx, 1)[0].match(/\S+@\S+\.\S+/)[0].toLowerCase() : '';
     if (/^\d+$/.test(cells[0])) cells.shift();                       // separate serial-number column
     else if (/^\d+\s+\S/.test(cells[0])) cells[0] = cells[0].replace(/^\d+\s+/, ''); // "1 BSC/006"
     const phoneIdx = cells.findIndex((c) => c.replace(/\D/g, '').length >= 10);
@@ -784,14 +786,14 @@ function parseUserRows(text) {
     const [emp_code = '', name = '', designation = '', department = ''] = cells;
     if (!name && !emp_code) return;
     const mgmt = /management|ceo|director|general manager|\bgm\b|chairman|\bmd\b/i.test(designation + ' ' + department);
-    out.push({ emp_code, name, designation, department, phone, role: mgmt ? 'management' : 'staff' });
+    out.push({ emp_code, name, designation, department, phone, email, role: mgmt ? 'management' : 'staff' });
   });
   return out;
 }
 
 function bulkUserModal() {
   const body = openModal('Bulk add users', `
-    <p class="muted small" style="margin-top:0">Paste one person per line, straight from Excel: <b>Emp code · Name · Designation · Department · Mobile</b> (a serial number at the start is fine).</p>
+    <p class="muted small" style="margin-top:0">Paste one person per line, straight from Excel: <b>Emp code · Name · Designation · Department · Mobile · Email</b> (serial number at the start and email are optional).</p>
     <textarea id="buText" rows="6" placeholder="1 BSC/006&#9;BAKTHAVACHALAM C&#9;General Manager&#9;Accounts&#9;919444085016"></textarea>
     <div style="margin:10px 0"><button type="button" class="btn" id="buParse">Preview</button></div>
     <div id="buPreview"></div>
@@ -800,9 +802,9 @@ function bulkUserModal() {
   const draw = () => {
     if (!rows.length) { $('#buPreview', body).innerHTML = ''; return; }
     $('#buPreview', body).innerHTML = `<div class="table-wrap"><table class="table bulk">
-      <tr><th>Emp code</th><th>Name</th><th>Designation</th><th>Department</th><th>Mobile</th><th>Role</th><th></th></tr>
+      <tr><th>Emp code</th><th>Name</th><th>Designation</th><th>Department</th><th>Mobile</th><th>Email</th><th>Role</th><th></th></tr>
       ${rows.map((r, i) => `<tr data-i="${i}">
-        ${['emp_code', 'name', 'designation', 'department', 'phone'].map((k) => `<td><input data-k="${k}" value="${esc(r[k])}"></td>`).join('')}
+        ${['emp_code', 'name', 'designation', 'department', 'phone', 'email'].map((k) => `<td><input data-k="${k}" value="${esc(r[k])}"></td>`).join('')}
         <td><select data-k="role">${['staff', 'management', 'admin'].map((x) => `<option value="${x}" ${r.role === x ? 'selected' : ''}>${ROLE_LABEL[x]}</option>`).join('')}</select></td>
         <td><button type="button" class="btn sm danger" data-rm="${i}">✕</button></td></tr>`).join('')}
       </table></div>
