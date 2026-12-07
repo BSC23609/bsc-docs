@@ -5,7 +5,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const state = { user: null, categories: [], docs: [], aiEnabled: false, cat: '', search: '', vis: '', status: '', selected: new Set() };
+const state = { user: null, categories: [], docs: [], folders: [], folder: '', aiEnabled: false, cat: '', search: '', vis: '', status: '', selected: new Set() };
 const isAdmin = () => state.user?.role === 'admin';
 const isMgmt = () => ['admin', 'management'].includes(state.user?.role);
 const ROLE_LABEL = { admin: 'Admin', management: 'Management', staff: 'Staff' };
@@ -198,7 +198,9 @@ function route() {
 window.addEventListener('hashchange', () => { route(); window.scrollTo(0, 0); });
 
 async function loadDocs() {
-  state.docs = (await api('/api/docs')).docs;
+  const [docs, folders] = await Promise.all([api('/api/docs'), api('/api/folders')]);
+  state.docs = docs.docs; state.folders = folders.folders;
+  if (state.folder && state.folder !== 'none' && !state.folders.some((f) => f.id === state.folder)) state.folder = '';
   const n = deadlineItems().filter((i) => i.status !== 'ok').length;
   $('#alertCount').textContent = n;
   $('#alertCount').classList.toggle('hidden', !n);
@@ -257,10 +259,87 @@ function renderDeadlines() {
   bindDocActions($('#view-deadlines'));
 }
 
+// ---------------- folders ----------------
+const folderName = (id) => state.folders.find((f) => f.id === id)?.name || 'Folder';
+const folderOptions = (sel) => `<option value="">No folder</option>` +
+  state.folders.map((f) => `<option value="${f.id}" ${f.id === sel ? 'selected' : ''}>📁 ${esc(f.name)}${f.visibility === 'management' ? ' (Management only)' : f.visibility === 'restricted' ? ' (🔒 selected people)' : ''}</option>`).join('');
+const folderVisLabel = (f) => f.visibility === 'management' ? '<span class="badge mgmt">Management only</span>'
+  : f.visibility === 'restricted' ? `<span class="badge lock" title="${esc(f.allowed_names || '')}">🔒 ${esc(f.allowed_names || 'Selected people')}</span>` : '<span class="badge none">All staff</span>';
+function renderFolderBar() {
+  const bar = $('#folderBar'); if (!bar) return;
+  const loose = state.docs.filter((d) => !d.folder_id && !d.archived).length;
+  const tile = (key, icon, name, count, extra = '') => `<button type="button" class="ftile ${String(state.folder) === String(key) ? 'active' : ''}" data-folder-key="${key}">
+    <span class="ficn">${icon}</span><span class="fname2">${esc(name)}</span><span class="fcount">${count}</span>${extra}</button>`;
+  const cur = typeof state.folder === 'number' ? state.folders.find((f) => f.id === state.folder) : null;
+  bar.innerHTML = `<div class="ftiles">
+      ${tile('', '🗂️', 'All documents', state.docs.filter((d) => !d.archived).length)}
+      ${state.folders.map((f) => tile(f.id, '📁', f.name, f.doc_count, `<span class="fvis">${folderVisLabel(f)}</span>`)).join('')}
+      ${state.folders.length ? tile('none', '📄', 'Not in a folder', loose) : ''}
+      ${isAdmin() ? '<button type="button" class="ftile add" data-new-folder><span class="ficn">＋</span><span class="fname2">New folder</span></button>' : ''}
+    </div>
+    ${cur && isAdmin() ? `<div class="fcur">📁 <b>${esc(cur.name)}</b> ${folderVisLabel(cur)} <button type="button" class="btn sm" data-edit-folder="${cur.id}">Edit folder</button></div>` : ''}`;
+}
+$('#folderBar').addEventListener('click', (e) => {
+  const t = e.target.closest('[data-folder-key],[data-new-folder],[data-edit-folder]'); if (!t) return;
+  if (t.dataset.newFolder !== undefined) return folderModal();
+  if (t.dataset.editFolder) return folderModal(state.folders.find((f) => f.id === Number(t.dataset.editFolder)));
+  const k = t.dataset.folderKey;
+  state.folder = k === '' ? '' : k === 'none' ? 'none' : Number(k);
+  state.cat = ''; state.selected.clear(); renderDocs();
+});
+function folderModal(f) {
+  const editing = !!f;
+  const body = openModal(editing ? 'Edit folder' : 'New folder', `
+    <label>Folder name<input id="fName" maxlength="80" value="${esc(f?.name)}" placeholder="e.g. Management Documents"></label>
+    <label>Who can see this folder<select id="fVis">${VIS_OPTIONS(f?.visibility || 'all')}</select></label>
+    <div class="people-box hidden" id="fPeople"></div>
+    <p class="muted small">This applies to everything inside the folder. A document in a Management only folder is hidden from staff, whatever its own setting.</p>
+    <div class="form-error" id="fErr"></div>
+    <div class="modal-foot">
+      ${editing ? '<button type="button" class="btn danger" id="fDel" style="margin-right:auto">Delete folder</button>' : ''}
+      <button type="button" class="btn" id="fCancel">Cancel</button><button type="button" class="btn primary" id="fSave">${editing ? 'Save' : 'Create folder'}</button>
+    </div>`);
+  bindVisSelect($('#fVis', body), $('#fPeople', body), f?.allowed_users);
+  $('#fCancel', body).onclick = closeModal;
+  $('#fSave', body).onclick = async () => {
+    const visibility = $('#fVis', body).value;
+    const payload = { name: $('#fName', body).value.trim(), visibility, allowed_users: visibility === 'restricted' ? pickedPeople($('#fPeople', body)) : [] };
+    if (!payload.name) { $('#fErr', body).textContent = 'Give the folder a name'; return; }
+    if (visibility === 'restricted' && !payload.allowed_users.length) { $('#fErr', body).textContent = 'Tick at least one person'; return; }
+    try {
+      const r = editing ? await api(`/api/folders/${f.id}`, { method: 'PUT', body: payload }) : await api('/api/folders', { method: 'POST', body: payload });
+      if (!editing) state.folder = r.id;
+      closeModal(); await refresh(); toast(editing ? 'Folder saved' : 'Folder created');
+    } catch (err) { $('#fErr', body).textContent = err.message; }
+  };
+  $('#fDel', body)?.addEventListener('click', async () => {
+    if (!confirm(`Delete the folder "${f.name}"? The documents inside are kept: they move to "Not in a folder" and keep their own visibility.`)) return;
+    try { await api(`/api/folders/${f.id}`, { method: 'DELETE' }); state.folder = ''; closeModal(); await refresh(); toast('Folder deleted'); }
+    catch (err) { $('#fErr', body).textContent = err.message; }
+  });
+}
+$('#selMove').addEventListener('click', () => {
+  const ids = [...state.selected]; if (!ids.length) return;
+  const body = openModal(`Move ${ids.length} document(s)`, `
+    <label>Move to<select id="mvTo">${folderOptions(null)}</select></label>
+    <p class="muted small">"No folder" takes the documents out of their folder.</p>
+    <div class="form-error" id="mvErr"></div>
+    <div class="modal-foot"><button type="button" class="btn" id="mvCancel">Cancel</button><button type="button" class="btn primary" id="mvSave">Move</button></div>`);
+  $('#mvCancel', body).onclick = closeModal;
+  $('#mvSave', body).onclick = async () => {
+    const v = $('#mvTo', body).value;
+    try {
+      const r = await api('/api/docs/move', { method: 'POST', body: { ids, folder_id: v ? Number(v) : null } });
+      state.selected.clear(); closeModal(); await refresh(); toast(`${r.moved} document(s) moved`);
+    } catch (err) { $('#mvErr', body).textContent = err.message; }
+  };
+});
+
 // ---------------- documents view ----------------
 function filteredDocs() {
   const s = state.search.toLowerCase();
   return state.docs.filter((d) =>
+    (!state.folder || (state.folder === 'none' ? !d.folder_id : d.folder_id === state.folder)) &&
     (!state.cat || d.category === state.cat) &&
     (!state.vis || d.visibility === state.vis) &&
     (!state.status ? !d.archived : docStatus(d) === state.status) &&
@@ -292,6 +371,7 @@ function docCard(d) {
       ${d.description ? `<p class="desc note">${esc(d.description)}</p>` : ''}
       <div class="meta">
         <span>${fmtSize(d.size_bytes)}</span>
+        ${d.folder_id ? `<span>📁 ${esc(folderName(d.folder_id))}</span>` : ''}
         <span>Added ${fmtDate(d.created_at)}${d.uploaded_by_name ? ' by ' + esc(d.uploaded_by_name) : ''}</span>
         ${d.ai_status === 'done' ? '<span class="ai-tag">✦ Read by AI</span>' : ''}
         ${d.ai_status === 'failed' && isAdmin() ? `<span class="ai-tag fail" title="${esc(d.ai_error)}">AI could not read this file</span>` : ''}
@@ -309,8 +389,10 @@ function docCard(d) {
 }
 
 function renderDocs() {
+  renderFolderBar();
   const counts = {};
-  const pool = state.docs.filter((d) => state.status === 'archived' || !d.archived);
+  const pool = state.docs.filter((d) => (state.status === 'archived' || !d.archived)
+    && (!state.folder || (state.folder === 'none' ? !d.folder_id : d.folder_id === state.folder)));
   pool.forEach((d) => { counts[d.category] = (counts[d.category] || 0) + 1; });
   const cats = state.categories.filter((c) => counts[c]);
   if (state.cat && !counts[state.cat]) state.cat = '';
@@ -353,7 +435,8 @@ function updateSelBar(list = filteredDocs()) {
   $('#selDelete').disabled = !n; $('#selCheck').disabled = !n;
   $('#selDelete').textContent = n ? `Delete selected (${n})` : 'Delete selected';
   $('#selCheck').textContent = n ? `✦ Check selected with AI (${n})` : '✦ Check selected with AI';
-  $('#selVis').disabled = !n;
+  $('#selVis').disabled = !n; $('#selMove').disabled = !n;
+  $('#selMove').textContent = n ? `📁 Move to folder (${n})` : '📁 Move to folder';
   $('#selVis').textContent = n ? `🔒 Change who can see (${n})` : '🔒 Change who can see';
 }
 $('#selVis').addEventListener('click', () => {
@@ -485,6 +568,7 @@ function docModal(doc, opts = {}) {
       <label>Title<input name="title" required maxlength="200" value="${esc(doc?.title)}"></label>
       <div class="grid2">
         <label>Category<select name="category"><option value="">Auto-detect from document</option>${state.categories.map((c) => `<option ${doc?.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+        <label>Folder<select name="folder_id">${folderOptions(editing ? doc.folder_id : (typeof state.folder === 'number' ? state.folder : null))}</select></label>
         <label>Who can see it<select name="visibility">${VIS_OPTIONS(doc?.visibility)}</select></label>
         <div class="people-box hidden" id="peopleBox"></div>
         <label>Document type<input name="doc_type" maxlength="80" placeholder="e.g. Vehicle Insurance" value="${esc(doc?.doc_type)}"></label>
@@ -601,6 +685,7 @@ function docModal(doc, opts = {}) {
     const meta = Object.fromEntries(['title', 'category', 'visibility', 'doc_type', 'subject', 'reference_no', 'issuer', 'issue_date',
       'deadline_label', 'expiry_date', 'remind_days', 'summary', 'description'].map((k) => [k, f.get(k) || '']));
     meta.archived = !!f.get('archived');
+    meta.folder_id = f.get('folder_id') ? Number(f.get('folder_id')) : null;
     meta.other_deadlines = $$('#others .repeat-row', body).map((row) => ({ label: $('[data-k=label]', row).value.trim(), date: $('[data-k=date]', row).value })).filter((o) => o.label && o.date);
     meta.ai_status = ai.status || 'manual';
     meta.ai_error = ai.error || '';
@@ -685,6 +770,7 @@ function bulkModal(files, opts = {}) {
   };
   const body = openModal(`${opts.folder ? 'Folder upload' : 'Bulk upload'} (${files.length} files${opts.skipped ? `, ${opts.skipped} other file(s) skipped` : ''})`, `
     <div class="bulk-top">
+      <label>Folder<select id="bFolder">${folderOptions(typeof state.folder === 'number' ? state.folder : null)}</select></label>
       <label>Who can see these<select id="bVis">${VIS_OPTIONS('all')}</select></label>
       <label>Remind me<select id="bRemind">${REMIND.map((d) => `<option value="${d}" ${d === 30 ? 'selected' : ''}>${d} days before</option>`).join('')}</select></label>
       <div class="bulk-prog" id="bProg"></div>
@@ -789,6 +875,7 @@ function bulkModal(files, opts = {}) {
       try {
         await api('/api/docs', { method: 'POST', body: {
           pathname: r.pathname, file_name: r.file.name, visibility: vis, allowed_users: allowed, remind_days: remind,
+          folder_id: $('#bFolder', body).value ? Number($('#bFolder', body).value) : null,
           title: r.meta.title, category: r.meta.category, subject: r.meta.subject, expiry_date: r.meta.expiry_date,
           doc_type: r.meta.doc_type, reference_no: r.meta.reference_no, issuer: r.meta.issuer, issue_date: r.meta.issue_date,
           deadline_label: r.meta.deadline_label, other_deadlines: x.other_deadlines || [], summary: r.meta.summary,

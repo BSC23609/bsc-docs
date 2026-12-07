@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/css/app.css?v=D15">
+<link rel="stylesheet" href="/css/app.css?v=D16">
 </head>
 <body>
 
@@ -84,11 +84,13 @@
           <option value="restricted">🔒 Only selected people</option>
         </select>
       </div>
+      <div id="folderBar"></div>
       <div class="chips" id="catChips"></div>
       <div class="selbar admin-only" id="selBar">
         <label class="check"><input type="checkbox" id="selAll"> <span id="selAllLabel">Select all</span></label>
         <span class="muted small" id="selCount"></span>
         <button class="btn sm ai-btn" type="button" id="selCheck" disabled>✦ Check selected with AI</button>
+        <button class="btn sm" type="button" id="selMove" disabled>📁 Move to folder</button>
         <button class="btn sm" type="button" id="selVis" disabled>🔒 Change who can see</button>
         <button class="btn sm danger" type="button" id="selDelete" disabled>Delete selected</button>
       </div>
@@ -124,6 +126,6 @@
 </div>
 <div class="toast hidden" id="toast"></div>
 
-<script type="module" src="/js/app.js?v=D15"></script>
+<script type="module" src="/js/app.js?v=D16"></script>
 </body>
 </html>

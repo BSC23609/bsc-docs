@@ -77,6 +77,18 @@ CREATE TABLE IF NOT EXISTS access_log (
   at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS access_log_doc_idx ON access_log(document_id);
+-- Folders: a folder's visibility applies to everything inside it (on top of each document's own setting)
+CREATE TABLE IF NOT EXISTS folders (
+  id            SERIAL PRIMARY KEY,
+  name          TEXT NOT NULL,
+  visibility    TEXT NOT NULL DEFAULT 'all' CHECK (visibility IN ('all','management','restricted')),
+  allowed_users INTEGER[] NOT NULL DEFAULT '{}',
+  created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS folders_name_uq ON folders (lower(name));
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL;
+CREATE TABLE IF NOT EXISTS app_flags (key TEXT PRIMARY KEY, done_at TIMESTAMPTZ NOT NULL DEFAULT now());
 `;
 
 let ready = null;
@@ -84,6 +96,14 @@ function ensureDb() {
   if (!ready) {
     ready = (async () => {
       await q(SCHEMA);
+      // One-time setup (Dec 2026): "Management Documents" folder, Management only, holding every Management-only document
+      const flag = await q(`INSERT INTO app_flags(key) VALUES ('mgmt_folder_seed') ON CONFLICT DO NOTHING RETURNING key`);
+      if (flag.rows.length) {
+        const f = await q(`INSERT INTO folders(name, visibility) VALUES ('Management Documents', 'management')
+                           ON CONFLICT (lower(name)) DO UPDATE SET visibility='management' RETURNING id`);
+        const moved = await q(`UPDATE documents SET folder_id=$1 WHERE visibility='management' AND folder_id IS NULL`, [f.rows[0].id]);
+        console.log('[db] Management Documents folder ready, moved', moved.rowCount, 'documents');
+      }
       const { rows } = await q('SELECT COUNT(*)::int AS n FROM users');
       if (rows[0].n === 0) {
         const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();

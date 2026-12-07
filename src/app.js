@@ -10,7 +10,7 @@ const { q, ensureDb } = require('./db');
 const { CATEGORIES, guessCategory } = require('./categories');
 const { readDocument } = require('./ai');
 
-const BUILD = 'D15';
+const BUILD = 'D16';
 const COOKIE = 'bscdocs';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
@@ -72,19 +72,38 @@ const requireAdmin = (req, res, next) =>
   req.user && req.user.role === 'admin' ? next() : res.status(403).json({ error: 'Admins only' });
 
 // Who may see a document. 'restricted' = only the listed people — not even admins outside the list.
-function canSeeDoc(d, user) {
-  if (d.visibility === 'restricted') return (d.allowed_users || []).map(Number).includes(Number(user.id));
-  if (d.visibility === 'management') return canSeeManagement(user);
+function visAllows(visibility, allowed, user) {
+  if (visibility === 'restricted') return (allowed || []).map(Number).includes(Number(user.id));
+  if (visibility === 'management') return canSeeManagement(user);
   return true;
 }
-// Same rule in SQL ($1 = can see management docs, $2 = user id)
-const VISIBLE_SQL = `(d.visibility='all' OR (d.visibility='management' AND $1) OR (d.visibility='restricted' AND $2 = ANY(d.allowed_users)))`;
+// A document is visible only if its own setting AND its folder's setting both allow it
+function canSeeDoc(d, user) {
+  return visAllows(d.visibility, d.allowed_users, user) && (!d.folder_id || visAllows(d.f_visibility, d.f_allowed, user));
+}
+// Same rules in SQL ($1 = can see management docs, $2 = user id)
+const FOLDER_VISIBLE = (a) => `(${a}.visibility='all' OR (${a}.visibility='management' AND $1) OR (${a}.visibility='restricted' AND $2 = ANY(${a}.allowed_users)))`;
+const VISIBLE_SQL = `(${FOLDER_VISIBLE('d')} AND (d.folder_id IS NULL OR EXISTS (SELECT 1 FROM folders vf WHERE vf.id=d.folder_id AND ${FOLDER_VISIBLE('vf')})))`;
 
 async function visibleDoc(id, user) {
-  const { rows } = await q('SELECT * FROM documents WHERE id=$1', [id]);
+  const { rows } = await q(`SELECT d.*, f.visibility AS f_visibility, f.allowed_users AS f_allowed
+    FROM documents d LEFT JOIN folders f ON f.id=d.folder_id WHERE d.id=$1`, [id]);
   const d = rows[0];
   if (!d || !canSeeDoc(d, user)) return null; // 404, don't reveal it exists
   return d;
+}
+async function visibleFolder(id, user) {
+  if (!id) return null;
+  const { rows } = await q('SELECT * FROM folders WHERE id=$1', [Number(id)]);
+  return rows[0] && visAllows(rows[0].visibility, rows[0].allowed_users, user) ? rows[0] : null;
+}
+// folder_id from a request body: undefined = not sent, null = no folder, number = must be a folder the user can see
+async function readFolderId(body, user) {
+  if (!body || !('folder_id' in body)) return undefined;
+  if (body.folder_id === null || body.folder_id === '' ) return null;
+  const f = await visibleFolder(body.folder_id, user);
+  if (!f) throw Object.assign(new Error('Folder not found'), { status: 400 });
+  return f.id;
 }
 
 // ---------- auth ----------
@@ -127,7 +146,7 @@ app.post('/api/me/password', requireUser, wrap(async (req, res) => {
 const DOC_COLS = `d.id, d.title, d.description, d.category, d.visibility, d.file_name, d.content_type,
   d.size_bytes, d.doc_date, d.expiry_date, d.featured, d.created_at, d.updated_at, u.name AS uploaded_by_name,
   d.doc_type, d.subject, d.reference_no, d.issuer, d.issue_date, d.deadline_label, d.other_deadlines, d.summary,
-  d.remind_days, d.archived, d.ai_status, d.ai_error, d.allowed_users,
+  d.remind_days, d.archived, d.ai_status, d.ai_error, d.allowed_users, d.folder_id,
   (SELECT string_agg(x.name, ', ' ORDER BY x.name) FROM users x WHERE x.id = ANY(d.allowed_users)) AS allowed_names`;
 
 app.get('/api/docs', requireUser, wrap(async (req, res) => {
@@ -245,8 +264,9 @@ app.post('/api/docs', requireUser, requireAdmin, wrap(async (req, res) => {
   const m = readMeta(req.body || {});
   const blob = await verifyBlob(req.body.pathname);
   const fileName = clean(req.body.file_name, 255) || blob.pathname.split('/').pop();
-  const cols = [...META_FIELDS, 'file_name', 'blob_pathname', 'blob_url', 'content_type', 'size_bytes', 'uploaded_by'];
-  const vals = [...META_FIELDS.map((k) => m[k]), fileName, blob.pathname, blob.url, blob.contentType, blob.size, req.user.id];
+  const folderId = (await readFolderId(req.body, req.user)) ?? null;
+  const cols = [...META_FIELDS, 'file_name', 'blob_pathname', 'blob_url', 'content_type', 'size_bytes', 'uploaded_by', 'folder_id'];
+  const vals = [...META_FIELDS.map((k) => m[k]), fileName, blob.pathname, blob.url, blob.contentType, blob.size, req.user.id, folderId];
   const { rows } = await q(
     `INSERT INTO documents(${cols.join(',')}) VALUES (${cols.map((_, i) => '$' + (i + 1)).join(',')}) RETURNING id`, vals);
   res.json({ ok: true, id: rows[0].id });
@@ -265,11 +285,64 @@ app.put('/api/docs/:id', requireUser, requireAdmin, wrap(async (req, res) => {
     oldToDelete = d.blob_url;
   }
   const sets = { ...Object.fromEntries(META_FIELDS.map((k) => [k, m[k]])), ...file };
+  const folderId = await readFolderId(req.body, req.user);
+  if (folderId !== undefined) sets.folder_id = folderId;
   const keys = Object.keys(sets);
   await q(`UPDATE documents SET ${keys.map((k, i) => `${k}=$${i + 1}`).join(', ')}, updated_at=now() WHERE id=$${keys.length + 1}`,
     [...keys.map((k) => sets[k]), id]);
   if (oldToDelete) await withTimeout(del(oldToDelete), 8000, 'Storage').catch((e) => console.warn('[blob] old file delete failed', e.message));
   res.json({ ok: true });
+}));
+
+// ---------- folders ----------
+function readFolderBody(body) {
+  const name = clean(body.name, 80);
+  if (!name) throw Object.assign(new Error('Folder name is required'), { status: 400 });
+  const visibility = ['all', 'management', 'restricted'].includes(body.visibility) ? body.visibility : 'all';
+  const allowed = visibility === 'restricted' && Array.isArray(body.allowed_users)
+    ? [...new Set(body.allowed_users.map(Number).filter(Number.isInteger))].slice(0, 200) : [];
+  if (visibility === 'restricted' && !allowed.length) throw Object.assign(new Error('Pick at least one person'), { status: 400 });
+  return { name, visibility, allowed };
+}
+app.get('/api/folders', requireUser, wrap(async (req, res) => {
+  const p = [canSeeManagement(req.user), req.user.id];
+  const { rows } = await q(`SELECT f.id, f.name, f.visibility, f.allowed_users,
+      (SELECT string_agg(x.name, ', ' ORDER BY x.name) FROM users x WHERE x.id = ANY(f.allowed_users)) AS allowed_names,
+      (SELECT COUNT(*)::int FROM documents d WHERE d.folder_id=f.id AND ${VISIBLE_SQL}) AS doc_count
+    FROM folders f WHERE ${FOLDER_VISIBLE('f')} ORDER BY lower(f.name)`, p);
+  res.json({ folders: rows });
+}));
+app.post('/api/folders', requireUser, requireAdmin, wrap(async (req, res) => {
+  const v = readFolderBody(req.body || {});
+  try {
+    const { rows } = await q(`INSERT INTO folders(name, visibility, allowed_users, created_by) VALUES ($1,$2,$3,$4) RETURNING id`,
+      [v.name, v.visibility, v.allowed, req.user.id]);
+    res.json({ ok: true, id: rows[0].id });
+  } catch (e) { if (e.code === '23505') return res.status(400).json({ error: 'A folder with this name already exists' }); throw e; }
+}));
+app.put('/api/folders/:id', requireUser, requireAdmin, wrap(async (req, res) => {
+  const f = await visibleFolder(req.params.id, req.user);
+  if (!f) return res.status(404).json({ error: 'Folder not found' });
+  const v = readFolderBody(req.body || {});
+  try {
+    await q('UPDATE folders SET name=$1, visibility=$2, allowed_users=$3 WHERE id=$4', [v.name, v.visibility, v.allowed, f.id]);
+  } catch (e) { if (e.code === '23505') return res.status(400).json({ error: 'A folder with this name already exists' }); throw e; }
+  res.json({ ok: true });
+}));
+// Deleting a folder keeps its documents (they move out of the folder, keeping their own visibility)
+app.delete('/api/folders/:id', requireUser, requireAdmin, wrap(async (req, res) => {
+  const f = await visibleFolder(req.params.id, req.user);
+  if (!f) return res.status(404).json({ error: 'Folder not found' });
+  await q('DELETE FROM folders WHERE id=$1', [f.id]);
+  res.json({ ok: true });
+}));
+app.post('/api/docs/move', requireUser, requireAdmin, wrap(async (req, res) => {
+  const ids = Array.isArray(req.body && req.body.ids) ? req.body.ids.map(Number).filter(Number.isInteger).slice(0, 1000) : [];
+  if (!ids.length) return res.status(400).json({ error: 'No documents selected' });
+  const folderId = (await readFolderId(req.body, req.user)) ?? null;
+  const { rowCount } = await q(`UPDATE documents d SET folder_id=$4, updated_at=now() WHERE d.id = ANY($3::int[]) AND ${VISIBLE_SQL}`,
+    [canSeeManagement(req.user), req.user.id, ids, folderId]);
+  res.json({ ok: true, moved: rowCount });
 }));
 
 // Change who can see many documents at once (Select → 🔒 Change who can see)
