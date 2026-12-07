@@ -408,7 +408,31 @@ const docTable = (rows) => `<div class="table-wrap dtable"><table class="table">
   ${isAdmin() ? '<th class="c-sel"></th>' : ''}<th>Document</th><th>Category / folder</th><th>Valid till</th><th>Who can see</th><th></th></tr></thead>
   <tbody>${rows.map(docRow).join('')}</tbody></table></div>`;
 
+// Clickable status boxes (counts follow the selected folder; click again to clear)
+function renderStatusBoxes() {
+  const inFolder = state.docs.filter((d) => !state.folder || (state.folder === 'none' ? !d.folder_id : d.folder_id === state.folder));
+  const n = { expired: 0, due: 0, ok: 0, none: 0, archived: 0 };
+  inFolder.forEach((d) => { n[docStatus(d)]++; });
+  const active = inFolder.length - n.archived;
+  const box = (key, cls, icon, label, count, hint) => `<button type="button" class="sbox ${cls} ${state.status === key ? 'active' : ''}" data-status="${key}" title="${hint}">
+    <span class="sicon">${icon}</span><span class="stext"><b>${count}</b><span>${label}</span></span></button>`;
+  $('#statusBoxes').innerHTML =
+    box('', 'all', '📊', 'Total', active, 'Show all active documents') +
+    box('expired', 'red', '⛔', 'Expired', n.expired, 'Valid-till date has passed') +
+    box('due', 'amber', '⏳', 'Due soon', n.due, 'Expiring within the reminder window') +
+    box('ok', 'green', '✅', 'Valid', n.ok, 'Valid, not due yet') +
+    box('none', 'grey', '📄', 'No valid-till date', n.none, 'Documents without an expiry date') +
+    box('archived', 'arch', '🗄️', 'Archived', n.archived, 'Old copies kept for records');
+}
+$('#statusBoxes').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-status]'); if (!b) return;
+  state.status = state.status === b.dataset.status ? '' : b.dataset.status;
+  $('#docStatusFilter').value = state.status;
+  state.selected.clear(); renderDocs();
+});
+
 function renderDocs() {
+  renderStatusBoxes();
   renderFolderBar();
   $$('#viewToggle [data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
   const counts = {};
