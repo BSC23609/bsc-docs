@@ -337,6 +337,7 @@ $('#docSearch').addEventListener('input', (e) => { state.search = e.target.value
 $('#docVisFilter').addEventListener('change', (e) => { state.vis = e.target.value; renderDocs(); });
 $('#docStatusFilter').addEventListener('change', (e) => { state.status = e.target.value; renderDocs(); });
 $('#addDocBtn').addEventListener('click', () => docModal());
+$('#addFolderBtn').addEventListener('click', () => pickFolder());
 
 // ---------------- select / delete many ----------------
 function updateSelBar(list = filteredDocs()) {
@@ -476,7 +477,7 @@ function docModal(doc, opts = {}) {
       ${opts.renew ? `<p class="info">Upload the renewed copy of <b>${esc(doc.title)}</b>. It replaces the old file, and the new valid-till date is read automatically.</p>` : ''}
       <div class="drop" id="drop">
         <input type="file" id="fileInput" accept="${ACCEPT}" ${editing ? '' : 'multiple'} hidden>
-        <div id="dropText">${editing ? `Current file: <b>${esc(doc.file_name)}</b><br><strong>Click or drop</strong> to ${opts.renew ? 'choose the renewed copy' : 'replace it (optional)'}` : '<strong>Click to choose</strong> or drop PDF / JPG / PNG files here<br><span class="muted small">Select several files at once to bulk upload</span>'}</div>
+        <div id="dropText">${editing ? `Current file: <b>${esc(doc.file_name)}</b><br><strong>Click or drop</strong> to ${opts.renew ? 'choose the renewed copy' : 'replace it (optional)'}` : '<strong>Click to choose files</strong> or drop files / a folder here<br><span class="muted small">Select several files at once to bulk upload</span><div style="margin-top:10px"><button type="button" class="btn sm" data-folder>📁 Choose a folder</button></div>'}</div>
       </div>
       <div class="progress hidden" id="prog"><div></div></div>
       <div class="ai-status hidden" id="aiStatus"></div>
@@ -568,12 +569,20 @@ function docModal(doc, opts = {}) {
   }
 
   const drop = $('#drop', body), input = $('#fileInput', body);
-  drop.addEventListener('click', () => input.click());
+  drop.addEventListener('click', (e) => { if (e.target.closest('[data-folder]')) return; input.click(); });
+  $('[data-folder]', body)?.addEventListener('click', (e) => { e.stopPropagation(); pickFolder(); });
   const many = (files) => { if (!editing && files.length > 1) { closeModal(); bulkModal([...files]); return true; } return false; };
   input.addEventListener('change', () => { if (!many(input.files)) pick(input.files[0]); });
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); if (!many(e.dataTransfer.files)) pick(e.dataTransfer.files[0]); });
+  drop.addEventListener('drop', async (e) => {
+    e.preventDefault(); drop.classList.remove('over');
+    if (!editing) {
+      const hasFolder = [...(e.dataTransfer.items || [])].some((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()?.isDirectory);
+      if (hasFolder) { startFolderUpload(await filesFromDrop(e.dataTransfer)); return; }
+    }
+    if (!many(e.dataTransfer.files)) pick(e.dataTransfer.files[0]);
+  });
   if (opts.renew) setTimeout(() => input.click(), 50);
 
   $('#rereadBtn', body)?.addEventListener('click', async (e) => {
@@ -621,8 +630,49 @@ async function explainUploadError(err) {
   return err.message + '. Please sign out and sign in again; if it continues, check the Blob store in Vercel.';
 }
 
+// ---------------- folder upload ----------------
+const SUPPORTED = /\.(pdf|jpe?g|png)$/i;
+const JUNK = /^(\.|~\$|thumbs\.db$|desktop\.ini$)/i;
+const relPath = (f) => f.relPath || f.webkitRelativePath || f.name;
+// Read every file inside dropped folders (and subfolders)
+async function filesFromDrop(dt) {
+  const entries = [...(dt.items || [])].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  if (!entries.length || !entries.some((e) => e.isDirectory)) return [...dt.files];
+  const out = [];
+  const walk = async (entry, path) => {
+    if (entry.isFile) {
+      const f = await new Promise((res, rej) => entry.file(res, rej));
+      f.relPath = path + f.name; out.push(f);
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      let batch;
+      do { // readEntries returns at most ~100 at a time
+        batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+        for (const e of batch) await walk(e, path + entry.name + '/');
+      } while (batch.length);
+    }
+  };
+  for (const e of entries) await walk(e, '');
+  return out;
+}
+// Keep only PDF/JPG/PNG, tell the user what was skipped, then open the bulk table
+function startFolderUpload(all) {
+  const files = all.filter((f) => !JUNK.test(f.name));
+  const ok = files.filter((f) => SUPPORTED.test(f.name));
+  const skipped = files.length - ok.length;
+  if (!ok.length) { toast(`No PDF, JPG or PNG files found${skipped ? ` (${skipped} other file(s) skipped)` : ''}`, true); return; }
+  closeModal();
+  bulkModal(ok, { folder: true, skipped });
+}
+function pickFolder() {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.multiple = true; inp.webkitdirectory = true;
+  inp.addEventListener('change', () => { if (inp.files.length) startFolderUpload([...inp.files]); });
+  inp.click();
+}
+
 // ---------------- bulk upload ----------------
-function bulkModal(files) {
+function bulkModal(files, opts = {}) {
   const okType = (f) => /\.(pdf|jpe?g|png)$/i.test(f.name);
   const rows = files.map((f, i) => ({ id: i, file: f, status: okType(f) ? 'waiting' : 'bad', meta: { title: titleFromFile(f.name), category: '', subject: '', expiry_date: '', doc_type: '', reference_no: '', issuer: '', issue_date: '', deadline_label: '', summary: '' }, open: false }));
   const catOpts = (sel) => '<option value="">Auto-detect</option>' + state.categories.map((c) => `<option ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('');
@@ -633,7 +683,7 @@ function bulkModal(files) {
     bad: '<span class="st bad">Not PDF/JPG/PNG</span>', saving: '<span class="st"><span class="spin"></span>Saving</span>',
     saved: '<span class="st ok">Saved ✓</span>', error: '<span class="st bad">Save failed</span>',
   };
-  const body = openModal(`Bulk upload (${files.length} files)`, `
+  const body = openModal(`${opts.folder ? 'Folder upload' : 'Bulk upload'} (${files.length} files${opts.skipped ? `, ${opts.skipped} other file(s) skipped` : ''})`, `
     <div class="bulk-top">
       <label>Who can see these<select id="bVis">${VIS_OPTIONS('all')}</select></label>
       <label>Remind me<select id="bRemind">${REMIND.map((d) => `<option value="${d}" ${d === 30 ? 'selected' : ''}>${d} days before</option>`).join('')}</select></label>
@@ -649,7 +699,7 @@ function bulkModal(files) {
   bindVisSelect($('#bVis', body), $('#bPeople', body), []);
 
   const rowHtml = (r) => `<tr data-row="${r.id}" class="${['saved'].includes(r.status) ? 'done' : ''}">
-    <td class="fname" title="${esc(r.file.name)}">${esc(r.file.name)}<div class="muted small">${fmtSize(r.file.size)}${r.extracted?.doc_type ? ' · ' + esc(r.extracted.doc_type) : ''}</div></td>
+    <td class="fname" title="${esc(relPath(r.file))}">${esc(r.file.name)}<div class="muted small">${relPath(r.file) !== r.file.name ? esc(relPath(r.file).split('/').slice(0, -1).join(' / ')) + ' · ' : ''}${fmtSize(r.file.size)}${r.extracted?.doc_type ? ' · ' + esc(r.extracted.doc_type) : ''}</div></td>
     <td><input data-f="title" value="${esc(r.meta.title)}" ${r.status === 'saved' ? 'disabled' : ''}></td>
     <td><select data-f="category" ${r.status === 'saved' ? 'disabled' : ''}>${catOpts(r.meta.category)}</select></td>
     <td><input data-f="subject" value="${esc(r.meta.subject)}" ${r.status === 'saved' ? 'disabled' : ''}></td>
@@ -743,6 +793,7 @@ function bulkModal(files) {
           doc_type: r.meta.doc_type, reference_no: r.meta.reference_no, issuer: r.meta.issuer, issue_date: r.meta.issue_date,
           deadline_label: r.meta.deadline_label, other_deadlines: x.other_deadlines || [], summary: r.meta.summary,
           ai_status: r.ai?.status || 'manual', ai_error: r.ai?.error || '',
+          description: relPath(r.file) !== r.file.name ? 'Folder: ' + relPath(r.file).split('/').slice(0, -1).join(' / ') : '',
         } });
         r.status = 'saved';
       } catch (err) { r.status = 'error'; r.error = err.message; }
