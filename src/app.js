@@ -10,7 +10,7 @@ const { q, ensureDb } = require('./db');
 const { CATEGORIES, guessCategory } = require('./categories');
 const { readDocument } = require('./ai');
 
-const BUILD = 'D18';
+const BUILD = 'D19';
 const COOKIE = 'bscdocs';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
@@ -44,10 +44,11 @@ const genPassword = () => DEFAULT_PASSWORD;
 const USER_COLS = 'id, name, email, emp_code, phone, designation, department, role, active, must_change, created_at, last_login';
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'file';
 
-function setSession(res, user) {
+// embed=true: opened inside the group hub's tab (cross-site iframe), so the cookie must be SameSite=None
+function setSession(res, user, embed = false) {
   const token = jwt.sign({ uid: user.id }, JWT_SECRET, { expiresIn: '7d' });
   res.cookie(COOKIE, token, {
-    httpOnly: true, sameSite: 'lax', secure: IS_PROD, maxAge: 7 * 24 * 3600 * 1000, path: '/',
+    httpOnly: true, sameSite: embed ? 'none' : 'lax', secure: IS_PROD || embed, maxAge: 7 * 24 * 3600 * 1000, path: '/',
   });
 }
 
@@ -543,6 +544,61 @@ app.get('/api/diag', requireUser, requireAdmin, wrap(async (req, res) => {
   }
   res.json(out);
 }));
+
+// ---------- Group single sign-on (app.thebharatsteelgroup.com) ----------
+// The hub signs the person in once, then sends them to /api/sso?token=… with a one-minute HS256 token
+// signed with GROUP_SSO_SECRET (shared only by the hub and this app). We find the person by the ID the
+// hub sends (employee code or email), then email, then mobile; first-time visitors get a Staff account.
+const GROUP_HUB_URL = (process.env.GROUP_HUB_URL || 'https://app.thebharatsteelgroup.com').replace(/\/+$/, '');
+function ssoFail(res, msg, status = 401) {
+  const e = String(msg).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  res.status(status).set('Cache-Control', 'no-store').type('html').send(`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<body style="font-family:Inter,system-ui,sans-serif;max-width:460px;margin:15vh auto;padding:0 16px;color:#1A1D21">
+<h2 style="font-family:Oswald,sans-serif;color:#0B2540">Could not sign you in</h2><p style="color:#4a525c">${e}</p>
+<p><a href="/" style="color:#0069AA">Sign in with your employee code and password</a> · <a href="${GROUP_HUB_URL}" style="color:#0069AA">Back to the group portal</a></p>`);
+}
+app.get('/api/sso', wrap(async (req, res) => {
+  const secret = process.env.GROUP_SSO_SECRET || '';
+  if (!secret) return ssoFail(res, 'Group sign-in is not set up on this app yet (GROUP_SSO_SECRET is missing).', 503);
+  let c;
+  try {
+    c = jwt.verify(String(req.query.token || ''), secret, {
+      algorithms: ['HS256'], issuer: 'bsg-hub', audience: process.env.GROUP_SSO_APP_KEY || 'docs', clockTolerance: 10,
+    });
+  } catch (e) {
+    return ssoFail(res, e.name === 'TokenExpiredError'
+      ? 'That sign-in link expired. Open the Document Register again from the group portal.'
+      : 'Group sign-in could not be verified.');
+  }
+  await ensureDb();
+  const sub = String(c.sub || c.emp_no || '').trim();
+  const email = String(c.email || '').trim().toLowerCase() || (sub.includes('@') ? sub.toLowerCase() : '');
+  const code = sub && !sub.includes('@') ? sub : '';
+  const find = async (sql, v) => (v ? (await q(`SELECT * FROM users WHERE ${sql} ORDER BY active DESC LIMIT 1`, [v])).rows[0] : null);
+  let u = (await find('lower(emp_code)=lower($1)', code)) || (await find('lower(email)=$1', email))
+    || (await find('phone=$1', normPhone(c.phone || '')));
+  if (u && !u.active) return ssoFail(res, 'Your Document Register account is disabled. Ask the administrator to enable it.', 403);
+  if (!u) {
+    // First visit from the hub: create a Staff account (sees "All staff" documents only). An admin can raise the role later.
+    const name = clean(c.name, 120) || email || code || 'Group user';
+    try {
+      const r = await q(`INSERT INTO users(name, email, emp_code, role, password_hash, must_change)
+        VALUES ($1,$2,$3,'staff',$4,FALSE) RETURNING *`,
+        [name, email || null, code || null, await bcrypt.hash(require('crypto').randomBytes(24).toString('base64url'), 10)]);
+      u = r.rows[0];
+    } catch (e) {
+      if (e.code === '23505') return ssoFail(res, 'An account with your email or employee code already exists but could not be matched. Ask the administrator to check it.', 409);
+      throw e;
+    }
+  }
+  // The hub already makes people choose their own password, so this app doesn't ask again
+  await q('UPDATE users SET last_login=now(), must_change=FALSE WHERE id=$1', [u.id]);
+  setSession(res, u, req.query.embed === '1');
+  const next = String(req.query.next || '');
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  res.redirect(303, next.startsWith('/') && !next.startsWith('//') ? next : '/');
+}));
+app.get('/api/group-hub', (req, res) => res.json({ url: GROUP_HUB_URL + '/launch/' + (process.env.GROUP_SSO_APP_KEY || 'docs'), enabled: !!process.env.GROUP_SSO_SECRET }));
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 

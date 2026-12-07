@@ -138,6 +138,8 @@ function deadlineBadge(d) {
 }
 
 // ---------------- auth ----------------
+// "Sign in with Bharat Steel Group" button, shown once the hub connection is set up
+fetch('/api/group-hub').then((r) => r.json()).then((h) => { if (h.enabled) { $('#hubBtn').href = h.url; $('#hubBtn').classList.remove('hidden'); } }).catch(() => {});
 function showLogin() {
   state.user = null;
   $('#app').classList.add('hidden');
