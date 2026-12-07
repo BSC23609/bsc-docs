@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/css/app.css?v=D10">
+<link rel="stylesheet" href="/css/app.css?v=D11">
 </head>
 <body>
 
@@ -26,7 +26,7 @@
     <form id="loginForm" class="login-card" autocomplete="on">
       <img src="/img/bsc-logo.png" alt="Bharat Steel (Chennai) Pvt. Ltd." class="login-logo">
       <h1>Sign in to BSC Document Register</h1>
-      <label>Email<input type="email" name="email" required autocomplete="username" placeholder="name@bharatsteels.in"></label>
+      <label>Employee code, mobile or email<input type="text" name="login" required autocomplete="username" placeholder="e.g. BSC/119 or 9876543210"></label>
       <label>Password<input type="password" name="password" required autocomplete="current-password"></label>
       <div class="form-error" id="loginError"></div>
       <button class="btn primary block" type="submit">Sign in</button>
@@ -100,7 +100,7 @@
           <div class="eyebrow">Administration</div>
           <h1>Users &amp; access</h1>
         </div>
-        <div style="display:flex;gap:8px"><button class="btn" type="button" id="sysCheckBtn">System check</button><button class="btn primary" type="button" id="addUserBtn">+ Add user</button></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" type="button" id="sysCheckBtn">System check</button><button class="btn" type="button" id="bulkUserBtn">Bulk add users</button><button class="btn primary" type="button" id="addUserBtn">+ Add user</button></div>
       </div>
       <div class="legend">
         <span><b>Staff</b> see documents marked <i>All staff</i>.</span>
@@ -122,6 +122,6 @@
 </div>
 <div class="toast hidden" id="toast"></div>
 
-<script type="module" src="/js/app.js?v=D10"></script>
+<script type="module" src="/js/app.js?v=D11"></script>
 </body>
 </html>

@@ -114,7 +114,7 @@ $('#loginForm').addEventListener('submit', async (e) => {
   $('#loginError').textContent = '';
   const btn = $('button[type=submit]', e.target); btn.disabled = true;
   try {
-    await api('/api/auth/login', { method: 'POST', body: { email: f.get('email'), password: f.get('password') } });
+    await api('/api/auth/login', { method: 'POST', body: { login: f.get('login'), password: f.get('password') } });
     e.target.reset();
     await boot();
   } catch (err) { $('#loginError').textContent = err.message; }
@@ -137,6 +137,7 @@ async function boot() {
   $$('.mgmt-only').forEach((el) => el.classList.toggle('hidden', !isMgmt()));
   await loadDocs();
   route();
+  if (me.user.must_change) passwordModal(true);
 }
 
 $('#userBtn').addEventListener('click', (e) => { e.stopPropagation(); $('#userDrop').classList.toggle('hidden'); });
@@ -396,7 +397,7 @@ function openModal(title, html, wide = false) {
   $('#modalBack').classList.remove('hidden');
   return $('#modalBody');
 }
-function closeModal() { $('#modalBack').classList.add('hidden'); $('#modalBody').innerHTML = ''; }
+function closeModal() { if ($('#modalBack').dataset.locked) return; $('#modalBack').classList.add('hidden'); $('#modalBody').innerHTML = ''; }
 $('#modalClose').addEventListener('click', closeModal);
 $('#modalBack').addEventListener('mousedown', (e) => { if (e.target.id === 'modalBack') closeModal(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
@@ -703,37 +704,36 @@ async function activityModal(doc) {
 
 // ---------------- users (admin) ----------------
 let users = [];
+const ROLE_HELP = 'Staff: All-staff documents · Management: also Management-only documents · Admin: everything + upload, edit, users';
 async function loadUsers() {
   try { users = (await api('/api/users')).users; } catch (err) { return toast(err.message, true); }
-  $('#userTable').innerHTML = `<tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last sign-in</th><th></th></tr>` +
+  $('#userTable').innerHTML = `<tr><th>Name</th><th>Emp code</th><th>Mobile</th><th>Designation / Dept</th><th>Role</th><th>Status</th><th>Last sign-in</th><th></th></tr>` +
     users.map((u) => `<tr class="${u.active ? '' : 'off'}">
-      <td><strong>${esc(u.name)}</strong>${u.id === state.user.id ? ' <span class="muted small">(you)</span>' : ''}</td>
-      <td>${esc(u.email)}</td>
+      <td><strong>${esc(u.name)}</strong>${u.id === state.user.id ? ' <span class="muted small">(you)</span>' : ''}${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ''}</td>
+      <td>${esc(u.emp_code || '')}</td>
+      <td>${u.phone ? esc(u.phone) : ''}</td>
+      <td>${esc(u.designation || '')}${u.department ? `<div class="muted small">${esc(u.department)}</div>` : ''}</td>
       <td><span class="role-pill ${u.role}">${ROLE_LABEL[u.role]}</span></td>
-      <td>${u.active ? 'Active' : 'Disabled'}</td>
+      <td>${u.active ? (u.must_change ? 'Active <span class="muted small">(temp password)</span>' : 'Active') : 'Disabled'}</td>
       <td>${u.last_login ? new Date(u.last_login).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '<span class="muted">Never</span>'}</td>
       <td><button class="btn sm" data-user="${u.id}">Edit</button></td></tr>`).join('');
 }
 $('#addUserBtn').addEventListener('click', () => userModal());
-$('#sysCheckBtn').addEventListener('click', async () => {
-  const body = openModal('System check', '<p><span class="spin"></span> Testing AI key, AI connection and file storage…</p>');
-  try {
-    const { build, checks: c } = await api('/api/diag');
-    const good = (v) => /^(OK|set)/.test(String(v));
-    const row = (label, v, help) => `<tr><td>${label}</td><td class="${v === undefined ? '' : good(v) ? 'chk-ok' : 'chk-bad'}">${esc(v ?? 'not tested')}</td><td class="muted small">${help}</td></tr>`;
-    body.innerHTML = `<div class="table-wrap"><table class="table">
-      <tr><th>Check</th><th>Result</th><th>If it fails</th></tr>
-      <tr><td>Build</td><td><b>${esc(build)}</b></td><td></td></tr>
-      ${row('AI key (ANTHROPIC_API_KEY)', c.anthropic_key, 'Add the key in Vercel → Settings → Environment Variables, then Redeploy')}
-      ${row('AI connection (' + esc(c.ai_model) + ')', c.ai_call, '401 = wrong key · credit/billing = add credit at console.anthropic.com · 404 = tell your developer')}
-      ${row('File storage (BLOB_READ_WRITE_TOKEN)', c.blob_token, 'Connect the Blob store to this project with prefix BLOB, then Redeploy')}
-      ${row('Reading last uploaded file', c.file_read, 'File missing in storage: upload it again')}
-    </table></div>
-    ${c.last_document ? `<p class="muted small">Last document: ${esc(c.last_document)}</p>` : ''}
-    <p class="small">When everything shows OK, use <b>✦ Check with AI</b> on any document that has no details yet.</p>`;
-  } catch (err) { body.innerHTML = `<p class="form-error">${esc(err.message)}</p>`; }
-});
+$('#bulkUserBtn').addEventListener('click', () => bulkUserModal());
 $('#userTable').addEventListener('click', (e) => { if (e.target.dataset.user) userModal(users.find((u) => u.id === Number(e.target.dataset.user))); });
+
+const loginLine = (u, pw) => `${u.name}\nLogin: ${u.emp_code || u.phone || u.email}${u.emp_code && u.phone ? ' (or mobile ' + u.phone + ')' : ''}\nPassword: ${pw}\nLink: ${location.origin}`;
+function showPasswords(title, list) {
+  const text = list.map((r) => loginLine(r, r.password)).join('\n\n');
+  const body = openModal(title, `
+    <p class="info">Share these with each person. <b>This is the only time the passwords are shown.</b> They will be asked to set their own password at first sign-in.</p>
+    <div class="table-wrap"><table class="table"><tr><th>Name</th><th>Sign in with</th><th>Temporary password</th></tr>
+    ${list.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.emp_code || r.phone || r.email || '')}${r.emp_code && r.phone ? `<div class="muted small">or ${esc(r.phone)}</div>` : ''}</td><td><code class="pw">${esc(r.password)}</code></td></tr>`).join('')}
+    </table></div>
+    <div class="modal-foot"><button type="button" class="btn" id="pwCopy">Copy all</button><button type="button" class="btn primary" id="pwDone">Done</button></div>`);
+  $('#pwCopy', body).onclick = async () => { try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { toast('Copy failed: select the text manually', true); } };
+  $('#pwDone', body).onclick = closeModal;
+}
 
 function userModal(u) {
   const editing = !!u;
@@ -741,42 +741,115 @@ function userModal(u) {
   const body = openModal(editing ? 'Edit user' : 'Add user', `
     <form id="userForm">
       <label>Name<input name="name" required value="${esc(u?.name)}"></label>
-      <label>Email<input type="email" name="email" required value="${esc(u?.email)}" ${editing ? 'disabled' : ''}></label>
       <div class="grid2">
+        <label>Employee code<input name="emp_code" placeholder="e.g. BSC/119" value="${esc(u?.emp_code)}"></label>
+        <label>Mobile<input name="phone" inputmode="tel" placeholder="10-digit mobile" value="${esc(u?.phone)}"></label>
+        <label>Designation<input name="designation" value="${esc(u?.designation)}"></label>
+        <label>Department<input name="department" value="${esc(u?.department)}"></label>
+        <label>Email <span class="muted">(optional)</span><input type="email" name="email" value="${esc(u?.email)}"></label>
         <label>Role<select name="role">${roleOpts}</select></label>
-        ${editing ? `<label>Status<select name="active"><option value="1" ${u.active ? 'selected' : ''}>Active</option><option value="0" ${!u.active ? 'selected' : ''}>Disabled</option></select></label>` : '<div></div>'}
+        ${editing ? `<label>Status<select name="active"><option value="1" ${u.active ? 'selected' : ''}>Active</option><option value="0" ${!u.active ? 'selected' : ''}>Disabled</option></select></label>` : ''}
       </div>
-      <label>${editing ? 'Reset password <span class="muted">(leave blank to keep)</span>' : 'Password'}<input type="text" name="password" minlength="8" ${editing ? '' : 'required'} autocomplete="new-password" placeholder="At least 8 characters"></label>
-      <p class="muted small">Share the password with the user directly; they can change it from the menu after signing in.</p>
+      <p class="muted small">${ROLE_HELP}. They can sign in with the employee code, mobile or email.</p>
+      ${editing ? '<label class="check"><input type="checkbox" name="reset_password"> Reset password (a new temporary password will be generated)</label>' : '<p class="muted small">A temporary password is generated and shown after saving.</p>'}
       <div class="form-error" id="userErr"></div>
       <div class="modal-foot"><button type="button" class="btn" id="cancelUser">Cancel</button><button class="btn primary" type="submit">${editing ? 'Save' : 'Add user'}</button></div>
-    </form>`);
+    </form>`, true);
   $('#cancelUser', body).onclick = closeModal;
   $('#userForm', body).addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
+    const data = Object.fromEntries(['name', 'emp_code', 'phone', 'designation', 'department', 'email', 'role'].map((k) => [k, (f.get(k) || '').trim()]));
     try {
-      if (editing) await api(`/api/users/${u.id}`, { method: 'PUT', body: { name: f.get('name'), role: f.get('role'), active: f.get('active') === '1', password: f.get('password') || undefined } });
-      else await api('/api/users', { method: 'POST', body: { name: f.get('name'), email: f.get('email'), role: f.get('role'), password: f.get('password') } });
-      closeModal(); loadUsers(); toast(editing ? 'User updated' : 'User added');
+      let r;
+      if (editing) r = await api(`/api/users/${u.id}`, { method: 'PUT', body: { ...data, active: f.get('active') === '1', reset_password: !!f.get('reset_password') } });
+      else r = await api('/api/users', { method: 'POST', body: data });
+      await loadUsers();
+      if (r.password) showPasswords(editing ? 'New temporary password' : 'User added', [{ ...data, phone: data.phone.replace(/\D/g, '').slice(-10), password: r.password }]);
+      else { closeModal(); toast('User updated'); }
     } catch (err) { $('#userErr', body).textContent = err.message; }
   });
 }
 
-function passwordModal() {
-  const body = openModal('Change password', `
+// Paste rows like: "1 BSC/006<TAB>BAKTHAVACHALAM C<TAB>General Manager<TAB>Accounts<TAB>919444085016"
+function parseUserRows(text) {
+  const out = [];
+  text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).forEach((line) => {
+    let cells = line.includes('\t') ? line.split('\t') : line.split(/\s{2,}/);
+    cells = cells.map((c) => c.trim()).filter((c, i) => c || i > 0);
+    if (/^\d+$/.test(cells[0])) cells.shift();                       // separate serial-number column
+    else if (/^\d+\s+\S/.test(cells[0])) cells[0] = cells[0].replace(/^\d+\s+/, ''); // "1 BSC/006"
+    const phoneIdx = cells.findIndex((c) => c.replace(/\D/g, '').length >= 10);
+    const phone = phoneIdx >= 0 ? cells.splice(phoneIdx, 1)[0].replace(/\D/g, '').slice(-10) : '';
+    const [emp_code = '', name = '', designation = '', department = ''] = cells;
+    if (!name && !emp_code) return;
+    const mgmt = /management|ceo|director|general manager|\bgm\b|chairman|\bmd\b/i.test(designation + ' ' + department);
+    out.push({ emp_code, name, designation, department, phone, role: mgmt ? 'management' : 'staff' });
+  });
+  return out;
+}
+
+function bulkUserModal() {
+  const body = openModal('Bulk add users', `
+    <p class="muted small" style="margin-top:0">Paste one person per line, straight from Excel: <b>Emp code · Name · Designation · Department · Mobile</b> (a serial number at the start is fine).</p>
+    <textarea id="buText" rows="6" placeholder="1 BSC/006&#9;BAKTHAVACHALAM C&#9;General Manager&#9;Accounts&#9;919444085016"></textarea>
+    <div style="margin:10px 0"><button type="button" class="btn" id="buParse">Preview</button></div>
+    <div id="buPreview"></div>
+    <div class="form-error" id="buErr"></div>`, true);
+  let rows = [];
+  const draw = () => {
+    if (!rows.length) { $('#buPreview', body).innerHTML = ''; return; }
+    $('#buPreview', body).innerHTML = `<div class="table-wrap"><table class="table bulk">
+      <tr><th>Emp code</th><th>Name</th><th>Designation</th><th>Department</th><th>Mobile</th><th>Role</th><th></th></tr>
+      ${rows.map((r, i) => `<tr data-i="${i}">
+        ${['emp_code', 'name', 'designation', 'department', 'phone'].map((k) => `<td><input data-k="${k}" value="${esc(r[k])}"></td>`).join('')}
+        <td><select data-k="role">${['staff', 'management', 'admin'].map((x) => `<option value="${x}" ${r.role === x ? 'selected' : ''}>${ROLE_LABEL[x]}</option>`).join('')}</select></td>
+        <td><button type="button" class="btn sm danger" data-rm="${i}">✕</button></td></tr>`).join('')}
+      </table></div>
+      <p class="muted small">${ROLE_HELP}. Check the roles, then create.</p>
+      <div class="modal-foot"><button type="button" class="btn" id="buCancel">Cancel</button><button type="button" class="btn primary" id="buCreate">Create ${rows.length} user(s)</button></div>`;
+    $('#buCancel', body).onclick = closeModal;
+    $('#buCreate', body).onclick = create;
+  };
+  body.addEventListener('input', (e) => { const tr = e.target.closest('tr[data-i]'); if (tr && e.target.dataset.k) rows[tr.dataset.i][e.target.dataset.k] = e.target.value; });
+  body.addEventListener('click', (e) => { if (e.target.dataset.rm !== undefined) { rows.splice(Number(e.target.dataset.rm), 1); draw(); } });
+  $('#buParse', body).onclick = () => {
+    rows = parseUserRows($('#buText', body).value);
+    $('#buErr', body).textContent = rows.length ? '' : 'Nothing recognised. Paste one person per line.';
+    draw();
+  };
+  async function create() {
+    const btn = $('#buCreate', body); btn.disabled = true; btn.textContent = 'Creating…';
+    try {
+      const { results } = await api('/api/users/bulk', { method: 'POST', body: { users: rows } });
+      await loadUsers();
+      const ok = results.filter((r) => r.ok), bad = results.filter((r) => !r.ok);
+      if (ok.length) showPasswords(`${ok.length} user(s) added`, ok);
+      else closeModal();
+      if (bad.length) setTimeout(() => toast(`${bad.length} not added: ${bad.map((b) => `${b.name} (${b.error})`).join('; ')}`, true), 300);
+    } catch (err) { $('#buErr', body).textContent = err.message; btn.disabled = false; btn.textContent = 'Create'; }
+  }
+}
+
+function passwordModal(forced = false) {
+  const body = openModal(forced ? 'Set your own password' : 'Change password', `
     <form id="pwForm">
-      <label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
-      <label>New password<input type="password" name="next" required minlength="8" autocomplete="new-password"></label>
+      ${forced ? '<p class="info">You signed in with a temporary password. Please set your own password to continue.</p>' : ''}
+      <label>${forced ? 'Temporary password' : 'Current password'}<input type="password" name="current" required autocomplete="current-password"></label>
+      <label>New password<input type="password" name="next" required minlength="8" autocomplete="new-password" placeholder="At least 8 characters"></label>
       <div class="form-error" id="pwErr"></div>
-      <div class="modal-foot"><button type="button" class="btn" id="cancelPw">Cancel</button><button class="btn primary" type="submit">Update</button></div>
+      <div class="modal-foot">${forced ? '' : '<button type="button" class="btn" id="cancelPw">Cancel</button>'}<button class="btn primary" type="submit">Save password</button></div>
     </form>`);
-  $('#cancelPw', body).onclick = closeModal;
+  if (forced) { $('#modalClose').classList.add('hidden'); $('#modalBack').dataset.locked = '1'; }
+  $('#cancelPw', body)?.addEventListener('click', closeModal);
   $('#pwForm', body).addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    try { await api('/api/me/password', { method: 'POST', body: { current: f.get('current'), next: f.get('next') } }); closeModal(); toast('Password changed'); }
-    catch (err) { $('#pwErr', body).textContent = err.message; }
+    try {
+      await api('/api/me/password', { method: 'POST', body: { current: f.get('current'), next: f.get('next') } });
+      $('#modalClose').classList.remove('hidden'); delete $('#modalBack').dataset.locked;
+      closeModal(); toast('Password saved');
+    } catch (err) { $('#pwErr', body).textContent = err.message; }
   });
 }
 

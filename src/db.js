@@ -57,6 +57,14 @@ ALTER TABLE documents ADD COLUMN IF NOT EXISTS archived        BOOLEAN NOT NULL 
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS ai_status       TEXT;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS ai_error        TEXT;
 CREATE INDEX IF NOT EXISTS documents_expiry_idx ON documents(expiry_date);
+ALTER TABLE users ALTER COLUMN email DROP NOT NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS emp_code     TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS phone        TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS designation  TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS department   TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change  BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE UNIQUE INDEX IF NOT EXISTS users_emp_code_uq ON users (lower(emp_code)) WHERE emp_code IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS users_phone_uq ON users (right(phone, 10)) WHERE phone IS NOT NULL;
 CREATE TABLE IF NOT EXISTS access_log (
   id          SERIAL PRIMARY KEY,
   user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,

@@ -10,7 +10,7 @@ const { q, ensureDb } = require('./db');
 const { CATEGORIES, guessCategory } = require('./categories');
 const { readDocument } = require('./ai');
 
-const BUILD = 'D10';
+const BUILD = 'D11';
 const COOKIE = 'bscdocs';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
@@ -35,6 +35,13 @@ const withTimeout = (promise, ms, what) => Promise.race([
   promise,
   new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error(`${what} timed out, please retry`), { status: 504 })), ms)),
 ]);
+const digits = (v) => String(v || '').replace(/\D/g, '');
+const normPhone = (v) => { const d = digits(v); return d.length >= 10 ? d.slice(-10) : null; }; // stored as last 10 digits
+const genPassword = () => { // easy to read out: no 0/O/1/l
+  const a = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  return Array.from(require('crypto').randomBytes(10), (b) => a[b % a.length]).join('');
+};
+const USER_COLS = 'id, name, email, emp_code, phone, designation, department, role, active, must_change, created_at, last_login';
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'file';
 
 function setSession(res, user) {
@@ -49,7 +56,7 @@ async function loadUser(req) {
   if (!token) return null;
   try {
     const { uid } = jwt.verify(token, JWT_SECRET);
-    const { rows } = await q('SELECT id, name, email, role, active FROM users WHERE id=$1', [uid]);
+    const { rows } = await q('SELECT id, name, email, emp_code, role, active, must_change FROM users WHERE id=$1', [uid]);
     return rows[0] && rows[0].active ? rows[0] : null;
   } catch { return null; }
 }
@@ -75,12 +82,16 @@ async function visibleDoc(id, user) {
 // ---------- auth ----------
 app.post('/api/auth/login', wrap(async (req, res) => {
   await ensureDb();
-  const email = clean(req.body.email, 200).toLowerCase();
+  // One box accepts email, employee code (e.g. BSC/119) or mobile number
+  const id = clean(req.body.login || req.body.email, 200).toLowerCase();
   const password = typeof req.body.password === 'string' ? req.body.password : '';
-  const { rows } = await q('SELECT * FROM users WHERE email=$1', [email]);
+  if (!id) return res.status(401).json({ error: 'Enter your email, employee code or mobile number' });
+  const { rows } = await q(
+    `SELECT * FROM users WHERE lower(email)=$1 OR lower(emp_code)=$1 OR ($2::text IS NOT NULL AND phone=$2) ORDER BY active DESC LIMIT 1`,
+    [id, normPhone(id)]);
   const u = rows[0];
   if (!u || !u.active || !(await bcrypt.compare(password, u.password_hash))) {
-    return res.status(401).json({ error: 'Invalid email or password' });
+    return res.status(401).json({ error: 'Wrong login or password' });
   }
   await q('UPDATE users SET last_login=now() WHERE id=$1', [u.id]);
   setSession(res, u);
@@ -99,7 +110,7 @@ app.post('/api/me/password', requireUser, wrap(async (req, res) => {
   if (typeof nextPw !== 'string' || nextPw.length < 8) return res.status(400).json({ error: 'New password must be at least 8 characters' });
   const { rows } = await q('SELECT password_hash FROM users WHERE id=$1', [req.user.id]);
   if (!(await bcrypt.compare(String(current || ''), rows[0].password_hash))) return res.status(400).json({ error: 'Current password is wrong' });
-  await q('UPDATE users SET password_hash=$1 WHERE id=$2', [await bcrypt.hash(nextPw, 10), req.user.id]);
+  await q('UPDATE users SET password_hash=$1, must_change=FALSE WHERE id=$2', [await bcrypt.hash(nextPw, 10), req.user.id]);
   res.json({ ok: true });
 }));
 
@@ -305,24 +316,63 @@ app.get('/api/docs/:id/activity', requireUser, requireAdmin, wrap(async (req, re
 
 // ---------- users (admin) ----------
 app.get('/api/users', requireUser, requireAdmin, wrap(async (req, res) => {
-  const { rows } = await q('SELECT id, name, email, role, active, created_at, last_login FROM users ORDER BY active DESC, role, name');
+  const { rows } = await q(`SELECT ${USER_COLS} FROM users ORDER BY active DESC, role, name`);
   res.json({ users: rows });
 }));
 
+function readUser(body, existing) {
+  const v = {
+    name: clean(body.name, 120) || existing?.name || '',
+    email: body.email !== undefined ? (clean(body.email, 200).toLowerCase() || null) : existing?.email ?? null,
+    emp_code: body.emp_code !== undefined ? (clean(body.emp_code, 40).toUpperCase() || null) : existing?.emp_code ?? null,
+    phone: body.phone !== undefined ? normPhone(body.phone) : existing?.phone ?? null,
+    designation: body.designation !== undefined ? (clean(body.designation, 120) || null) : existing?.designation ?? null,
+    department: body.department !== undefined ? (clean(body.department, 120) || null) : existing?.department ?? null,
+    role: ROLES.includes(body.role) ? body.role : existing?.role || 'staff',
+  };
+  if (!v.name) throw Object.assign(new Error('Name is required'), { status: 400 });
+  if (v.email && !/^\S+@\S+\.\S+$/.test(v.email)) throw Object.assign(new Error('Email looks wrong'), { status: 400 });
+  if (body.phone && !v.phone) throw Object.assign(new Error('Mobile number needs at least 10 digits'), { status: 400 });
+  if (!v.email && !v.emp_code && !v.phone) throw Object.assign(new Error('Give at least one of: employee code, mobile number or email (used to sign in)'), { status: 400 });
+  return v;
+}
+const dupMsg = (e) => {
+  const m = String(e.constraint || e.detail || '');
+  return /emp_code/.test(m) ? 'This employee code is already used by another user'
+    : /phone/.test(m) ? 'This mobile number is already used by another user'
+    : 'This email is already used by another user';
+};
+
 app.post('/api/users', requireUser, requireAdmin, wrap(async (req, res) => {
-  const name = clean(req.body.name, 120);
-  const email = clean(req.body.email, 200).toLowerCase();
-  const role = ROLES.includes(req.body.role) ? req.body.role : 'staff';
-  const password = typeof req.body.password === 'string' ? req.body.password : '';
-  if (!name || !/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: 'Name and a valid email are required' });
+  const v = readUser(req.body || {});
+  const password = typeof req.body.password === 'string' && req.body.password ? req.body.password : genPassword();
   if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
   try {
-    await q('INSERT INTO users(name,email,password_hash,role) VALUES ($1,$2,$3,$4)', [name, email, await bcrypt.hash(password, 10), role]);
-  } catch (e) {
-    if (e.code === '23505') return res.status(400).json({ error: 'A user with this email already exists' });
-    throw e;
+    await q(`INSERT INTO users(name,email,emp_code,phone,designation,department,role,password_hash,must_change)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE)`,
+      [v.name, v.email, v.emp_code, v.phone, v.designation, v.department, v.role, await bcrypt.hash(password, 10)]);
+  } catch (e) { if (e.code === '23505') return res.status(400).json({ error: dupMsg(e) }); throw e; }
+  res.json({ ok: true, password });
+}));
+
+// Paste many users at once. Each gets a generated password, shown once to the admin.
+app.post('/api/users/bulk', requireUser, requireAdmin, wrap(async (req, res) => {
+  const list = Array.isArray(req.body && req.body.users) ? req.body.users.slice(0, 500) : [];
+  if (!list.length) return res.status(400).json({ error: 'No users to add' });
+  const results = [];
+  for (const row of list) {
+    try {
+      const v = readUser(row);
+      const password = genPassword();
+      await q(`INSERT INTO users(name,email,emp_code,phone,designation,department,role,password_hash,must_change)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE)`,
+        [v.name, v.email, v.emp_code, v.phone, v.designation, v.department, v.role, await bcrypt.hash(password, 10)]);
+      results.push({ ok: true, name: v.name, emp_code: v.emp_code, phone: v.phone, role: v.role, password });
+    } catch (e) {
+      results.push({ ok: false, name: row.name || '?', emp_code: row.emp_code || '', error: e.code === '23505' ? dupMsg(e) : e.message });
+    }
   }
-  res.json({ ok: true });
+  res.json({ results });
 }));
 
 app.put('/api/users/:id', requireUser, requireAdmin, wrap(async (req, res) => {
@@ -330,19 +380,24 @@ app.put('/api/users/:id', requireUser, requireAdmin, wrap(async (req, res) => {
   const { rows } = await q('SELECT * FROM users WHERE id=$1', [id]);
   const u = rows[0];
   if (!u) return res.status(404).json({ error: 'User not found' });
-  const name = clean(req.body.name, 120) || u.name;
-  const role = ROLES.includes(req.body.role) ? req.body.role : u.role;
+  const v = readUser(req.body || {}, u);
   const active = typeof req.body.active === 'boolean' ? req.body.active : u.active;
-  if (u.role === 'admin' && (role !== 'admin' || !active)) {
+  if (u.role === 'admin' && (v.role !== 'admin' || !active)) {
     const c = await q(`SELECT COUNT(*)::int AS n FROM users WHERE role='admin' AND active AND id<>$1`, [id]);
     if (c.rows[0].n === 0) return res.status(400).json({ error: 'At least one active admin is required' });
   }
-  await q('UPDATE users SET name=$1, role=$2, active=$3 WHERE id=$4', [name, role, active, id]);
-  if (req.body.password) {
-    if (String(req.body.password).length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
-    await q('UPDATE users SET password_hash=$1 WHERE id=$2', [await bcrypt.hash(String(req.body.password), 10), id]);
+  try {
+    await q(`UPDATE users SET name=$1, email=$2, emp_code=$3, phone=$4, designation=$5, department=$6, role=$7, active=$8 WHERE id=$9`,
+      [v.name, v.email, v.emp_code, v.phone, v.designation, v.department, v.role, active, id]);
+  } catch (e) { if (e.code === '23505') return res.status(400).json({ error: dupMsg(e) }); throw e; }
+  let password;
+  if (req.body.reset_password) password = genPassword();
+  else if (req.body.password) password = String(req.body.password);
+  if (password) {
+    if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
+    await q('UPDATE users SET password_hash=$1, must_change=TRUE WHERE id=$2', [await bcrypt.hash(password, 10), id]);
   }
-  res.json({ ok: true });
+  res.json({ ok: true, password });
 }));
 
 // ---------- health + static ----------
